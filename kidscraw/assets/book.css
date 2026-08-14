@@ -235,24 +235,59 @@ html, body {
   grid-template-rows: repeat(3, 1fr);
 }
 
+/* 세로 사진이 많은 쪽은 좌우로 늘어놓아야 한 장 한 장이 커진다.
+   (data-orient 는 JS가 사진을 실제로 읽어 본 뒤 붙인다) */
+.photos[data-orient="portrait"][data-count="2"] {
+  grid-template-columns: 1fr 1fr;
+  grid-template-rows: 1fr;
+}
+.photos[data-orient="portrait"][data-count="3"] {
+  grid-template-columns: repeat(3, 1fr);
+  grid-template-rows: 1fr;
+}
+.photos[data-orient="portrait"][data-count="3"] > :first-child { grid-column: auto; }
+.photos[data-orient="portrait"][data-count="4"] {
+  grid-template-columns: 1fr 1fr;
+  grid-template-rows: 1fr 1fr;
+}
+
 .photo {
   margin: 0; /* <figure> 기본 여백 제거 — 없으면 사진이 셀 안에서 쪼그라든다 */
   position: relative;
   overflow: hidden;
   background: #ece4d6;
   border-radius: 2px;
-  box-shadow: 0 1px 3px rgba(60, 45, 30, 0.2);
   cursor: zoom-in;
   min-height: 0;
+  display: flex;
+  align-items: center;
+  justify-content: center;
 }
 .photo img {
-  width: 100%;
-  height: 100%;
-  object-fit: cover;
+  max-width: 100%;
+  max-height: 100%;
+  /* cover 로 잘라내면 세로 사진이 가로 칸에서 허리가 잘려 '눕힌 것'처럼 보인다.
+     추억을 담는 책이니 채우기보다 온전히 보여 주는 쪽을 택한다. */
+  object-fit: contain;
   display: block;
+  box-shadow: 0 1px 3px rgba(60, 45, 30, 0.25);
   transition: transform 0.35s ease;
 }
 .photo:hover img { transform: scale(1.03); }
+
+/* 사진이 한 장뿐이면 칸을 사진 비율에 맞춰 letterbox 여백까지 없앤다.
+   실제 비율은 JS가 이미지 로딩 후 채워 넣는다 (EXIF 회전이 적용된 값). */
+.photos[data-count="1"] {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+}
+.photos[data-count="1"] .photo {
+  height: 100%;
+  width: auto;
+  max-width: 100%;
+  background: none;
+}
 
 /* ---------------- 글 쪽 ---------------- */
 

@@ -405,12 +405,37 @@ def sha256_file(path: Path) -> str:
 
 
 def image_size(path: Path) -> tuple[int | None, int | None]:
+    """**보이는** 크기를 돌려준다.
+
+    폰 사진은 픽셀을 가로로 저장하고 "90도 돌려서 보여줘"라는 EXIF 태그를 따로
+    붙이는 경우가 많다. 그래서 원시 크기를 그대로 쓰면 세로 사진이 가로로 기록된다.
+    EXIF 회전을 반영한 크기를 기록해야 조판이 맞는다.
+    """
     try:
         from PIL import Image  # 지연 import: PDF/책 생성 없이도 동작하도록
     except ImportError:
         return None, None
     try:
         with Image.open(path) as img:
-            return img.width, img.height
+            width, height = img.size
+            if exif_rotates_quarter_turn(img):
+                width, height = height, width
+            return width, height
     except Exception:
         return None, None
+
+
+# EXIF Orientation 태그 번호와, 가로/세로가 바뀌는 값들
+_EXIF_ORIENTATION_TAG = 274
+_QUARTER_TURN_ORIENTATIONS = {5, 6, 7, 8}
+
+
+def exif_rotates_quarter_turn(img: object) -> bool:
+    """이 사진이 90도(또는 270도) 돌려서 보여야 하는지."""
+    try:
+        exif = img.getexif()  # type: ignore[attr-defined]
+    except Exception:
+        return False
+    if not exif:
+        return False
+    return exif.get(_EXIF_ORIENTATION_TAG) in _QUARTER_TURN_ORIENTATIONS

@@ -350,9 +350,44 @@ def cmd_reparse(args: argparse.Namespace, cfg: Config) -> int:
             if store.upsert_entry(entry):
                 changed += 1
         store.conn.commit()
+
+        fixed = repair_media_dimensions(store)
+
     print(f"{len(rows)}편 중 {changed}편을 다시 파싱했습니다.")
+    if fixed:
+        print(f"사진 {fixed}장의 가로·세로를 바로잡았습니다 (EXIF 회전 반영).")
     print("사진이 새로 발견됐다면 `kidscraw sync --no-media` 없이 한 번 더 sync 하세요.")
     return 0
+
+
+def repair_media_dimensions(store: Storage) -> int:
+    """저장된 사진의 가로·세로를 다시 재서 고친다.
+
+    예전 버전은 EXIF 회전을 무시하고 원시 픽셀 크기를 기록해서, 세로 사진이
+    가로로 적혀 있었다. 파일은 멀쩡하므로 다시 재기만 하면 된다.
+    """
+    from kidscraw.storage import image_size
+
+    rows = store.conn.execute(
+        "SELECT entry_uid, idx, path, width, height FROM media "
+        "WHERE status = 'done' AND path IS NOT NULL AND media_type = 'image'"
+    ).fetchall()
+
+    fixed = 0
+    for row in rows:
+        path = store.media_dir / row["path"]
+        if not path.is_file():
+            continue
+        width, height = image_size(path)
+        if width is None or (width == row["width"] and height == row["height"]):
+            continue
+        store.conn.execute(
+            "UPDATE media SET width = ?, height = ? WHERE entry_uid = ? AND idx = ?",
+            (width, height, row["entry_uid"], row["idx"]),
+        )
+        fixed += 1
+    store.conn.commit()
+    return fixed
 
 
 # ----------------------------------------------------------------------

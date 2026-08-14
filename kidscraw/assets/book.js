@@ -109,6 +109,49 @@
     );
   }
 
+  /* 사진의 실제 비율에 맞춰 칸을 다듬는다.
+     브라우저는 EXIF 회전을 이미 적용해서 그리므로, naturalWidth/Height 가
+     '보이는 그대로'의 크기다. DB에 잘못 기록된 값이 있어도 여기서 바로잡힌다. */
+  function tunePhotos(root) {
+    var groups = root.querySelectorAll(".photos");
+    for (var g = 0; g < groups.length; g += 1) tuneGroup(groups[g]);
+  }
+
+  function tuneGroup(group) {
+    var figures = group.querySelectorAll(".photo");
+    var settled = 0;
+
+    for (var i = 0; i < figures.length; i += 1) {
+      (function (figure) {
+        var img = figure.querySelector("img");
+        if (!img) return;
+
+        function apply() {
+          if (!img.naturalWidth || !img.naturalHeight) return;
+          var ratio = img.naturalWidth / img.naturalHeight;
+          figure.dataset.orient =
+            ratio < 0.95 ? "portrait" : ratio > 1.05 ? "landscape" : "square";
+          if (figures.length === 1) figure.style.aspectRatio = String(ratio);
+
+          settled += 1;
+          if (settled === figures.length) applyGroupOrientation(group, figures);
+        }
+
+        if (img.complete) apply();
+        else img.addEventListener("load", apply, { once: true });
+      })(figures[i]);
+    }
+  }
+
+  /* 세로 사진이 많은 쪽은 위아래가 아니라 좌우로 늘어놓아야 크게 보인다. */
+  function applyGroupOrientation(group, figures) {
+    var portrait = 0;
+    for (var i = 0; i < figures.length; i += 1) {
+      if (figures[i].dataset.orient === "portrait") portrait += 1;
+    }
+    group.dataset.orient = portrait > figures.length / 2 ? "portrait" : "landscape";
+  }
+
   function renderPage(page, side) {
     var cls = "page " + side + " " + page.type;
     var inner = "";
@@ -166,6 +209,8 @@
         return renderPage(pages[pageIndex], side);
       })
       .join("");
+
+    tunePhotos(bookEl);
 
     if (direction) {
       var cls = direction > 0 ? "turn-next" : "turn-prev";

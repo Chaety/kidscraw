@@ -486,7 +486,7 @@ def _draw_photo_grid(
         cy = y + height - (row + 1) * cell_h - row * gap
         try:
             canvas.drawImage(
-                str(path),
+                _upright(path),
                 cx,
                 cy,
                 width=cell_w,
@@ -497,6 +497,35 @@ def _draw_photo_grid(
             )
         except Exception:
             continue
+
+
+def _upright(path: Path) -> Any:
+    """EXIF 회전을 적용한 이미지를 준다.
+
+    reportlab 은 EXIF Orientation 을 보지 않고 픽셀을 그대로 그린다. 폰으로 찍은
+    세로 사진은 픽셀이 가로로 저장돼 있어서, 그냥 그리면 눕혀서 나온다.
+    회전이 필요한 사진만 PIL 로 돌려서 넘기고, 나머지는 경로를 그대로 준다
+    (파일 경로를 주면 reportlab 이 더 빠르게 처리한다).
+    """
+    try:
+        from PIL import Image, ImageOps
+        from reportlab.lib.utils import ImageReader
+    except ImportError:
+        return str(path)
+
+    try:
+        with Image.open(path) as img:
+            from kidscraw.storage import exif_rotates_quarter_turn
+
+            needs_rotation = exif_rotates_quarter_turn(img)
+            if not needs_rotation:
+                return str(path)
+            upright = ImageOps.exif_transpose(img)
+            if upright.mode not in ("RGB", "L"):
+                upright = upright.convert("RGB")
+            return ImageReader(upright)
+    except Exception:
+        return str(path)
 
 
 def _xml(value: str) -> str:
