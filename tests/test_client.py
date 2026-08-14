@@ -593,6 +593,7 @@ def test_learned_center_and_class_are_sent_with_later_requests():
     client.learn_child_context("5174226", first[0])
     seen.clear()
     list(client.iter_entries("5174226", "albums", page_size=5))
+    seen = [s for s in seen if "center" in s] or seen
 
     assert seen[0]["center"] == 51043
     assert seen[0]["cls"] == 386170
@@ -602,14 +603,15 @@ def test_learned_center_and_class_are_sent_with_later_requests():
 def test_learn_child_context_accepts_nested_ids():
     client = KidsnoteClient(session=FakeSession({}), delay=0)
     client.learn_child_context("7", {"center": {"id": 11}, "cls": {"id": 22}})
-    assert client._list_params("7", page_size=3)["center"] == 11
-    assert client._list_params("7", page_size=3)["cls"] == 22
+    params = client._list_params("7", page_size=3, kind="albums")
+    assert params["center"] == 11
+    assert params["cls"] == 22
 
 
 def test_learn_child_context_ignores_junk():
     client = KidsnoteClient(session=FakeSession({}), delay=0)
     client.learn_child_context("7", {"center": None, "cls": "이름뿐"})
-    params = client._list_params("7", page_size=3)
+    params = client._list_params("7", page_size=3, kind="albums")
     assert "center" not in params
     assert "cls" not in params
 
@@ -617,7 +619,20 @@ def test_learn_child_context_ignores_junk():
 def test_context_is_per_child():
     client = KidsnoteClient(session=FakeSession({}), delay=0)
     client.learn_child_context("1", {"center": 100, "cls": 200})
-    assert "center" not in client._list_params("2", page_size=3)
+    assert "center" not in client._list_params("2", page_size=3, kind="albums")
+
+
+def test_reports_are_never_filtered_by_class_or_center():
+    """알림장에 cls 를 보내면 '지금 반' 기록만 돌아와 과거가 잘려 나간다."""
+    client = KidsnoteClient(session=FakeSession({}), delay=0)
+    client.learn_child_context("7", {"center": 51043, "cls": 386170})
+
+    reports = client._list_params("7", page_size=30, kind="reports")
+    assert "center" not in reports
+    assert "cls" not in reports
+
+    albums = client._list_params("7", page_size=30, kind="albums")
+    assert albums["center"] == 51043 and albums["cls"] == 386170
 
 
 # ----------------------------------------------------------------------

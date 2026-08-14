@@ -171,6 +171,10 @@ def cmd_sync(args: argparse.Namespace, cfg: Config) -> int:
         )
 
     print("\n─ 수집 결과 ─────────────────────────────")
+    if result.oldest_date:
+        span = f"{result.oldest_date} ~ {result.newest_date}"
+        done = "첫 글까지 받았습니다" if result.reached_beginning else "아직 더 남았을 수 있습니다"
+        print(f"  기간       {span}  ({done})")
     print(f"  새 글      {result.new_entries}")
     print(f"  수정 반영  {result.updated_entries}")
     print(f"  그대로     {result.seen_entries}")

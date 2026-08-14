@@ -197,7 +197,7 @@ def _entry_pages(
         "className": row["class_name"] or "",
     }
 
-    chunks = [images[i : i + photos_per_page] for i in range(0, len(images), photos_per_page)]
+    chunks = chunk_photos(images, photos_per_page)
 
     def photo_page(chunk: list[dict[str, Any]], position: int) -> dict[str, Any]:
         return {
@@ -222,6 +222,39 @@ def _entry_pages(
     pages: list[dict[str, Any]] = [first, text_page]
     pages.extend(photo_page(chunk, index + 1) for index, chunk in enumerate(chunks[1:]))
     return pages
+
+
+MAX_PHOTOS_PER_PAGE = 6
+
+
+def chunk_photos(
+    images: list[dict[str, Any]], preferred: int
+) -> list[list[dict[str, Any]]]:
+    """사진을 쪽 단위로 나눈다. **빈 쪽이 생기지 않는 나누기**를 고른다.
+
+    한 항목은 '사진 쪽들 + 글 쪽 1장'으로 이뤄진다. 항목의 총 쪽수가 홀수면
+    다음 항목을 왼쪽에서 시작시키기 위해 빈 쪽을 끼워야 한다. 그러니 사진
+    쪽수를 홀수로 맞추면(홀수 + 글 1장 = 짝수) 빈 쪽이 아예 안 생긴다.
+
+    예) 사진 13장, 선호 4장 → 4장씩이면 4쪽(짝수)이라 빈 쪽이 생긴다.
+        5장씩 3쪽(홀수)으로 나누면 빈 쪽 없이 딱 떨어진다.
+    """
+    count = len(images)
+    if count == 0:
+        return []
+
+    best: tuple[tuple[int, int], int] | None = None
+    for per in range(1, MAX_PHOTOS_PER_PAGE + 1):
+        pages = -(-count // per)  # 올림 나눗셈
+        if pages % 2 == 0:
+            continue
+        # 선호 장수에 가깝고, 쪽수가 적은 쪽을 고른다
+        score = (abs(per - preferred), pages)
+        if best is None or score < best[0]:
+            best = (score, per)
+
+    per = best[1] if best else preferred
+    return [images[i : i + per] for i in range(0, count, per)]
 
 
 def _pad_to_left_page(pages: list[dict[str, Any]]) -> None:

@@ -143,13 +143,104 @@
     }
   }
 
-  /* 세로 사진이 많은 쪽은 위아래가 아니라 좌우로 늘어놓아야 크게 보인다. */
+  /* 사진 배치.
+     칸을 먼저 정해 놓고 사진을 끼워 넣으면, 세로·가로가 섞인 날에 여백이
+     들쭉날쭉해진다. 대신 실제 비율을 재서 '줄' 단위로 짜 넣는다. 같은 줄의
+     사진들은 높이가 같고 폭은 각자의 비율대로 — 인화한 사진을 앨범에 붙인
+     모양에 가깝다. */
   function applyGroupOrientation(group, figures) {
-    var portrait = 0;
+    var ratios = [];
     for (var i = 0; i < figures.length; i += 1) {
+      var img = figures[i].querySelector("img");
+      ratios.push(img && img.naturalHeight ? img.naturalWidth / img.naturalHeight : 1);
+    }
+
+    var portrait = 0;
+    for (i = 0; i < figures.length; i += 1) {
       if (figures[i].dataset.orient === "portrait") portrait += 1;
     }
     group.dataset.orient = portrait > figures.length / 2 ? "portrait" : "landscape";
+
+    layoutRows(group, figures, ratios);
+  }
+
+  var GAP = 7;
+
+  function layoutRows(group, figures, ratios) {
+    var width = group.clientWidth;
+    var height = group.clientHeight;
+    if (!width || !height || !figures.length) return;
+
+    var best = null;
+    var maxRows = Math.min(figures.length, 3);
+    for (var rows = 1; rows <= maxRows; rows += 1) {
+      var plan = planRows(ratios, rows, width, height);
+      if (plan && (!best || plan.used > best.used)) best = plan;
+    }
+    if (!best) return;
+
+    var index = 0;
+    for (var r = 0; r < best.rows.length; r += 1) {
+      var rowHeight = best.heights[r];
+      for (var c = 0; c < best.rows[r].length; c += 1) {
+        var figure = figures[index];
+        figure.style.height = rowHeight + "px";
+        figure.style.width = Math.floor(rowHeight * ratios[index]) + "px";
+        figure.style.aspectRatio = "";
+        index += 1;
+      }
+    }
+    group.classList.add("laid-out");
+  }
+
+  /* 사진을 rows 개의 줄로 순서대로 쪼개고, 각 줄이 폭을 꽉 채우도록 높이를 정한다. */
+  function planRows(ratios, rows, width, height) {
+    var total = 0;
+    for (var i = 0; i < ratios.length; i += 1) total += ratios[i];
+
+    var target = total / rows;
+    var buckets = [];
+    var current = [];
+    var carried = 0;
+
+    for (i = 0; i < ratios.length; i += 1) {
+      current.push(i);
+      carried += ratios[i];
+      var remainingRows = rows - buckets.length - 1;
+      var remainingItems = ratios.length - i - 1;
+      if (remainingItems === remainingRows && remainingRows > 0) {
+        buckets.push(current);
+        current = [];
+        carried = 0;
+        continue;
+      }
+      if (carried >= target && buckets.length < rows - 1 && remainingItems > remainingRows) {
+        buckets.push(current);
+        current = [];
+        carried = 0;
+      }
+    }
+    if (current.length) buckets.push(current);
+    if (buckets.length !== rows) return null;
+
+    var heights = [];
+    var stacked = 0;
+    for (var r = 0; r < buckets.length; r += 1) {
+      var sum = 0;
+      for (var c = 0; c < buckets[r].length; c += 1) sum += ratios[buckets[r][c]];
+      var usable = width - GAP * (buckets[r].length - 1);
+      heights.push(usable / sum);
+      stacked += usable / sum;
+    }
+    stacked += GAP * (rows - 1);
+
+    var scale = Math.min(1, height / stacked);
+    var used = 0;
+    for (r = 0; r < heights.length; r += 1) {
+      heights[r] = Math.floor(heights[r] * scale);
+      used += heights[r] * heights[r]; // 큰 사진을 선호하도록 면적 비슷하게 가중
+    }
+    return { rows: buckets, heights: heights, used: used };
   }
 
   function renderPage(page, side) {

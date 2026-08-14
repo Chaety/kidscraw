@@ -34,6 +34,8 @@ STOP_AFTER_SEEN = 30
 @dataclass
 class SyncResult:
     new_entries: int = 0
+    oldest_date: str = ""
+    newest_date: str = ""
     updated_entries: int = 0
     seen_entries: int = 0
     media_done: int = 0
@@ -43,6 +45,10 @@ class SyncResult:
     errors: list[str] = field(default_factory=list)
 
     def merge(self, other: SyncResult) -> None:
+        for attribute in ("oldest_date", "newest_date"):
+            mine, theirs = getattr(self, attribute), getattr(other, attribute)
+            if theirs and (not mine or (theirs < mine) == (attribute == "oldest_date")):
+                setattr(self, attribute, theirs)
         self.new_entries += other.new_entries
         self.updated_entries += other.updated_entries
         self.seen_entries += other.seen_entries
@@ -149,6 +155,9 @@ def sync_entries(
     except KidsnoteError as exc:
         result.errors.append(f"{kind} 수집 중 오류: {exc}")
         report(f"  ! {kind} 수집 중 오류: {exc}")
+
+    result.oldest_date = oldest_seen or ""
+    result.newest_date = newest_seen or ""
 
     store.conn.commit()
     store.set_sync_state(
@@ -276,18 +285,22 @@ def run_sync(
     for child in targets:
         report(f"\n[{child.name}] 수집 시작")
         for kind in kinds:
-            overall.merge(
-                sync_entries(
-                    client,
-                    store,
-                    child.id,
-                    kind,
-                    page_size=page_size,
-                    full=full,
-                    since=since,
-                    report=report,
-                )
+            per_kind = sync_entries(
+                client,
+                store,
+                child.id,
+                kind,
+                page_size=page_size,
+                full=full,
+                since=since,
+                report=report,
             )
+            if per_kind.oldest_date:
+                report(
+                    f"  · {kind}: {per_kind.oldest_date} ~ {per_kind.newest_date} 까지 확인"
+                    + ("  (첫 글까지 도달)" if per_kind.reached_beginning else "")
+                )
+            overall.merge(per_kind)
 
     if not skip_media:
         report("")

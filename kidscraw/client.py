@@ -83,6 +83,10 @@ KIND_PATHS = {kind: paths[0] for kind, paths in KIND_PATH_CANDIDATES.items()}
 # 다음 페이지를 가리키는 커서를 담는 쿼리 파라미터 (Django REST 기본값)
 CURSOR_PARAM = "cursor"
 
+# 어린이집(center)·반(cls) 을 함께 보내야 결과가 나오는 종류.
+# 알림장에까지 보내면 '현재 반'으로 걸러져서 예전 기록이 잘려 나간다.
+KINDS_NEEDING_CONTEXT = {"albums"}
+
 USER_AGENT = (
     "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 "
     "(KHTML, like Gecko) Chrome/125.0.0.0 Safari/537.36"
@@ -491,7 +495,7 @@ class KidsnoteClient:
         for path in candidates:
             url = BASE_URL + path.format(child=child_id)
             try:
-                data = self.get_json(url, params=self._list_params(child_id, page_size=1))
+                data = self.get_json(url, params=self._list_params(child_id, page_size=1, kind=kind))
             except AuthError:
                 raise
             except KidsnoteError as exc:
@@ -518,7 +522,7 @@ class KidsnoteClient:
     ) -> Iterator[dict[str, Any]]:
         """알림장/앨범을 최신순으로 하나씩 내놓는다 (페이지네이션 자동 처리)."""
         base_url = self.resolve_kind_url(child_id, kind)
-        base_params = self._list_params(child_id, page_size=page_size)
+        base_params = self._list_params(child_id, page_size=page_size, kind=kind)
 
         url: str | None = base_url
         params: dict[str, Any] | None = base_params
@@ -567,7 +571,7 @@ class KidsnoteClient:
             return None
         data = self.get_json(
             self.resolve_kind_url(child_id, kind),
-            params=self._list_params(child_id, page_size=1),
+            params=self._list_params(child_id, page_size=1, kind=kind),
         )
         count = data.get("count") if isinstance(data, dict) else None
         return int(count) if isinstance(count, int) else None
@@ -590,13 +594,18 @@ class KidsnoteClient:
             elif isinstance(value, dict) and isinstance(value.get("id"), int):
                 context[key] = value["id"]
 
-    def _list_params(self, child_id: str, *, page_size: int) -> dict[str, Any]:
+    def _list_params(
+        self, child_id: str, *, page_size: int, kind: str | None = None
+    ) -> dict[str, Any]:
         params: dict[str, Any] = {
             "page_size": page_size,
             "tz": self.timezone,
             "child": child_id,
         }
-        params.update(self._child_context.get(str(child_id), {}))
+        # center/cls 는 꼭 필요한 종류에만 붙인다. 알림장에 붙이면 지금 반의
+        # 기록만 돌아와서 예전 학기·예전 어린이집 알림장을 통째로 놓친다.
+        if kind in KINDS_NEEDING_CONTEXT:
+            params.update(self._child_context.get(str(child_id), {}))
         return params
 
     # ------------------------------------------------------------------
