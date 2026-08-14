@@ -9,6 +9,7 @@ from requests.cookies import RequestsCookieJar
 
 from kidscraw.client import (
     BASE_URL,
+    LOGIN_API_URL,
     AuthError,
     KidsnoteClient,
     KidsnoteError,
@@ -78,57 +79,110 @@ def test_find_children_at_various_depths():
 # ----------------------------------------------------------------------
 
 
-def test_login_posts_csrf_token_and_credentials():
-    me = json.dumps({"children": [{"id": 777, "name": "하늘"}]})
+ME_JSON = json.dumps({"children": [{"id": 777, "name": "하늘"}]})
+
+
+def _login_session(login_response, *, me: str = ME_JSON) -> FakeSession:
+    """/api/web/login/ 과 me 엔드포인트만 있는 세션."""
+    return FakeSession(
+        {
+            "/api/web/login/": login_response,
+            "/me/": make_response(url=f"{BASE_URL}/api/web/me/info/", body=me),
+        }
+    )
+
+
+def test_login_posts_json_and_keeps_session_cookie():
+    session = _login_session(
+        make_response(url=LOGIN_API_URL, body=json.dumps({"success": True}))
+    )
+    session.cookies.set("sessionid", "abc123", domain="www.kidsnote.com", path="/")
+
+    client = KidsnoteClient(session=session, delay=0)
+    client.login("01012345678", "secret")
+
+    post = next(call for call in session.calls if call[0] == "POST")
+    assert post[1] == LOGIN_API_URL
+    assert post[2]["json"] == {"username": "01012345678", "password": "secret"}
+    assert post[2]["headers"]["Content-Type"] == "application/json"
+    assert post[2]["headers"]["Origin"] == BASE_URL
+    assert client.children()[0]["name"] == "하늘"
+
+
+def test_login_learns_username_field_from_400_response():
+    """서버가 '이 필드가 필요하다'고 알려 주면 그 이름으로 다시 시도한다."""
+    calls: list[dict] = []
+
+    def handler(url, kwargs):
+        payload = kwargs.get("json") or {}
+        calls.append(payload)
+        if "user_id" in payload:
+            return make_response(url=url, body=json.dumps({"success": True}))
+        return make_response(
+            url=url,
+            status=400,
+            body=json.dumps({"user_id": ["This field is required."]}),
+        )
+
+    session = _login_session(handler)
+    session.cookies.set("sessionid", "abc", domain="www.kidsnote.com", path="/")
+
+    client = KidsnoteClient(session=session, delay=0)
+    client.login("01012345678", "secret")
+
+    assert list(calls[0]) == ["username", "password"]      # 먼저 username 으로
+    assert calls[1] == {"user_id": "01012345678", "password": "secret"}
+
+
+def test_login_with_wrong_password_raises_auth_error():
+    session = _login_session(
+        make_response(
+            url=LOGIN_API_URL,
+            status=401,
+            body=json.dumps({"detail": "아이디 또는 비밀번호를 확인해 주세요."}),
+        )
+    )
+    client = KidsnoteClient(session=session, delay=0)
+    with pytest.raises(AuthError, match="확인해 주세요"):
+        client.login("01012345678", "wrong")
+
+
+def test_login_200_without_session_cookie_falls_back_to_form():
+    """JSON 로그인이 쿠키를 안 주면 예전 폼 방식으로 물러선다."""
     session = FakeSession(
         {
+            "/api/web/login/": make_response(url=LOGIN_API_URL, body="{}"),
             "/kr/login": make_response(
                 url=f"{BASE_URL}/kr/login", body=LOGIN_HTML, content_type="text/html"
             ),
             "/login/": make_response(
                 url=f"{BASE_URL}/", body="<html>환영합니다</html>", content_type="text/html"
             ),
-            "/api/v1/me/info/": make_response(url=f"{BASE_URL}/api/v1/me/info/", body=me),
+            "/me/": make_response(url=f"{BASE_URL}/api/web/me/info/", body=ME_JSON),
         }
     )
     client = KidsnoteClient(session=session, delay=0)
     client.login("parent", "secret")
 
-    post = next(call for call in session.calls if call[0] == "POST")
-    assert post[2]["data"] == {
+    form_post = next(
+        call for call in session.calls if call[0] == "POST" and "data" in call[2]
+    )
+    assert form_post[2]["data"] == {
         "csrfmiddlewaretoken": "TOKEN123",
         "username": "parent",
         "password": "secret",
     }
-    assert client.children()[0]["name"] == "하늘"
 
 
-def test_login_with_wrong_password_raises_auth_error():
+def test_login_reports_when_endpoint_is_gone():
     session = FakeSession(
         {
-            "/kr/login": make_response(
-                url=f"{BASE_URL}/kr/login", body=LOGIN_HTML, content_type="text/html"
-            ),
-            "/login/": make_response(
-                url=f"{BASE_URL}/login/",
-                body=LOGIN_HTML + '<p class="error">비밀번호가 올바르지 않습니다</p>',
-                content_type="text/html",
-            ),
-        }
-    )
-    client = KidsnoteClient(session=session, delay=0)
-    with pytest.raises(AuthError, match="아이디 또는 비밀번호"):
-        client.login("parent", "wrong")
-
-
-def test_login_without_csrf_token_is_reported_clearly():
-    session = FakeSession(
-        {
+            "/api/web/login/": make_response(url=LOGIN_API_URL, status=404, body="{}"),
             "/login": make_response(
                 url=f"{BASE_URL}/kr/login",
                 body="<html><body>점검 중</body></html>",
                 content_type="text/html",
-            )
+            ),
         }
     )
     client = KidsnoteClient(session=session, delay=0)
@@ -160,10 +214,10 @@ def test_me_tries_next_endpoint_when_first_is_missing():
     me = json.dumps({"user": {"children": [{"id": 1}]}})
     session = FakeSession(
         {
-            "/api/v1/me/info/": make_response(
-                url=f"{BASE_URL}/api/v1/me/info/", status=404, body="{}"
+            "/api/web/me/info/": make_response(
+                url=f"{BASE_URL}/api/web/me/info/", status=404, body="{}"
             ),
-            "/api/v1/me/info": make_response(url=f"{BASE_URL}/api/v1/me/info", body=me),
+            "/api/web/me/": make_response(url=f"{BASE_URL}/api/web/me/", body=me),
         }
     )
     client = KidsnoteClient(session=session, delay=0)
@@ -188,9 +242,16 @@ def test_iter_entries_follows_pagination():
     ids = [item["id"] for item in client.iter_entries("777", "reports", page_size=2)]
     assert ids == [1, 2, 3]
 
-    first_call = session.calls[0]
-    assert first_call[2]["params"]["tz"] == "Asia/Seoul"
-    assert first_call[2]["params"]["page_size"] == 2
+    # 첫 요청은 '이 주소가 맞나' 확인용 (page_size=1), 그다음이 실제 수집
+    probe, listing = session.calls[0], session.calls[1]
+    assert probe[2]["params"]["page_size"] == 1
+    assert listing[2]["params"]["tz"] == "Asia/Seoul"
+    assert listing[2]["params"]["page_size"] == 2
+
+    # 한 번 찾은 주소는 기억해 두고 다시 탐색하지 않는다
+    before = len(session.calls)
+    list(client.iter_entries("777", "reports", page_size=2))
+    assert session.calls[before][2]["params"]["page_size"] == 2
 
 
 def test_iter_entries_stops_at_max_pages():
@@ -363,7 +424,7 @@ def test_json_api_wins_over_html_fallback():
     me = json.dumps({"children": [{"id": 1, "name": "API에서옴"}]})
     session = FakeSession(
         {
-            "/api/v1/me/info/": make_response(url=f"{BASE_URL}/api/v1/me/info/", body=me),
+            "/me/": make_response(url=f"{BASE_URL}/api/web/me/info/", body=me),
             BASE_URL: make_response(
                 url=f"{BASE_URL}/", body=HOME_HTML_WITH_JSON, content_type="text/html"
             ),

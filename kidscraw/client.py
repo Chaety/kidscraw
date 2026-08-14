@@ -24,24 +24,49 @@ import requests
 log = logging.getLogger(__name__)
 
 BASE_URL = "https://www.kidsnote.com"
+
+# 현재 웹이 쓰는 로그인: JSON 본문을 POST 하면 sessionid 쿠키가 내려온다.
+#   POST /api/web/login/   Content-Type: application/json   → 200 + Set-Cookie: sessionid=...
+LOGIN_API_URL = f"{BASE_URL}/api/web/login/"
+
+# 예전 방식(Django 폼 + CSRF). JSON 로그인이 막히면 이쪽으로 물러선다.
 LOGIN_PAGE_URLS = (f"{BASE_URL}/kr/login", f"{BASE_URL}/login/", f"{BASE_URL}/login")
 LOGIN_POST_URL = f"{BASE_URL}/login/"
 ROLE_POST_URL = f"{BASE_URL}/accounts/role/name/"
 
+# 아이디를 담는 필드 이름 후보. 서버가 400으로 알려주면 그 이름을 우선 쓴다.
+USERNAME_FIELDS = ("username", "user_id", "login_id", "email", "phone")
+
 # 아이 목록/내 정보를 주는 엔드포인트 후보. 위에서부터 시도한다.
+# 로그인이 /api/web/ 아래 있으므로 web 계열을 먼저 본다.
 ME_URL_CANDIDATES = (
+    f"{BASE_URL}/api/web/me/info/",
+    f"{BASE_URL}/api/web/me/",
     f"{BASE_URL}/api/v1/me/info/",
     f"{BASE_URL}/api/v1/me/info",
     f"{BASE_URL}/api/v1_2/me/info/",
     f"{BASE_URL}/api/v1/me/",
 )
 
-# 종류별 목록 엔드포인트 템플릿. {child} 자리에 아이 ID가 들어간다.
-KIND_PATHS = {
-    "reports": "/api/v1_2/children/{child}/reports/",
-    "albums": "/api/v1_2/children/{child}/albums/",
-    "notices": "/api/v1_2/children/{child}/notices/",
+# 종류별 목록 엔드포인트 후보. {child} 자리에 아이 ID가 들어간다.
+# 실제로 되는 것 하나를 찾아 기억해 두고 계속 쓴다.
+KIND_PATH_CANDIDATES = {
+    "reports": (
+        "/api/v1_2/children/{child}/reports/",
+        "/api/web/children/{child}/reports/",
+        "/api/v1/children/{child}/reports/",
+    ),
+    "albums": (
+        "/api/v1_2/children/{child}/albums/",
+        "/api/web/children/{child}/albums/",
+        "/api/v1/children/{child}/albums/",
+    ),
+    "notices": (
+        "/api/v1_2/children/{child}/notices/",
+        "/api/web/children/{child}/notices/",
+    ),
 }
+KIND_PATHS = {kind: paths[0] for kind, paths in KIND_PATH_CANDIDATES.items()}
 
 USER_AGENT = (
     "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 "
@@ -77,6 +102,8 @@ class KidsnoteClient:
             }
         )
         self._last_request = 0.0
+        self._me_cache: dict[str, Any] | None = None
+        self._kind_urls: dict[tuple[str, str], str] = {}
 
     # ------------------------------------------------------------------
     # 저수준 요청
@@ -143,6 +170,104 @@ class KidsnoteClient:
         raise KidsnoteError(f"로그인 페이지를 열 수 없습니다: {last_error}")
 
     def login(self, username: str, password: str, *, role: str | None = None) -> None:
+        """JSON API로 로그인하고, 막히면 예전 폼 방식으로 물러선다."""
+        try:
+            self._login_json(username, password)
+        except AuthError:
+            raise  # 자격증명 문제는 폼으로 재시도해도 소용없다
+        except KidsnoteError as exc:
+            log.info("JSON 로그인 실패(%s), 폼 로그인으로 재시도합니다", exc)
+            self._login_form(username, password, role=role)
+        else:
+            if role:
+                self._maybe_select_role(role)
+
+        if not self.is_authenticated():
+            raise AuthError(
+                "로그인 요청은 통과했지만 아이 정보를 읽지 못했습니다.\n"
+                "  · 키즈노트 웹에서 로그인 후 추가 단계(역할 선택 등)가 있는지 확인해 주세요.\n"
+                '    있다면 config.toml 에 role = "father" 또는 "mother" 를 넣어 보세요.\n'
+                "  · 그래도 안 되면 `kidscraw doctor` 로 어느 단계에서 막히는지 확인할 수 있습니다."
+            )
+
+    def _login_json(self, username: str, password: str) -> None:
+        """POST /api/web/login/ 에 JSON을 보내고 sessionid 쿠키를 받는다.
+
+        아이디 필드 이름이 확실하지 않아서 'username' 으로 먼저 던지는데,
+        Django REST 는 필드가 틀리면 400 응답 본문에 기대하는 필드 이름을 담아 준다.
+        그걸 읽어서 한 번 더 시도하므로 대개 두 번 안에 맞는다.
+        """
+        headers = {
+            "Accept": "application/json, text/plain, */*",
+            "Content-Type": "application/json",
+            "Origin": BASE_URL,
+            "Referer": f"{BASE_URL}/",
+        }
+        tried: list[str] = []
+        candidates = list(USERNAME_FIELDS)
+
+        while candidates:
+            field = candidates.pop(0)
+            if field in tried:
+                continue
+            tried.append(field)
+
+            resp = self._request(
+                "POST",
+                LOGIN_API_URL,
+                json={field: username, "password": password},
+                headers=headers,
+            )
+
+            if resp.status_code == 200:
+                if not self._session_cookie():
+                    raise KidsnoteError(
+                        "로그인 응답은 200인데 sessionid 쿠키가 오지 않았습니다."
+                    )
+                log.debug("JSON 로그인 성공 (아이디 필드: %s)", field)
+                self._me_cache = None
+                return
+
+            if resp.status_code in (401, 403):
+                raise AuthError(
+                    f"아이디 또는 비밀번호가 올바르지 않습니다. {_api_message(resp)}".strip()
+                )
+
+            if resp.status_code == 400:
+                message = _api_message(resp)
+                hinted = _missing_field_names(resp)
+                # 서버가 "이 필드가 필요하다"고 알려 주면 그 이름을 먼저 시도
+                for name in hinted:
+                    if name != "password" and name not in tried:
+                        candidates.insert(0, name)
+                if not hinted and not candidates:
+                    raise AuthError(
+                        f"로그인이 거부되었습니다. {message}".strip()
+                        or "로그인이 거부되었습니다."
+                    )
+                continue
+
+            if resp.status_code == 404:
+                raise KidsnoteError(f"{LOGIN_API_URL} 가 없습니다 (404)")
+
+            raise KidsnoteError(
+                f"로그인 응답이 예상과 다릅니다 (HTTP {resp.status_code}) {_api_message(resp)}".strip()
+            )
+
+        raise AuthError(
+            "아이디를 담을 필드 이름을 찾지 못했습니다 (시도: " + ", ".join(tried) + ").\n"
+            "브라우저 개발자도구 Network → /api/web/login/ → Payload 에서 필드 이름을 확인해 "
+            "kidscraw/client.py 의 USERNAME_FIELDS 에 추가해 주세요."
+        )
+
+    def _session_cookie(self) -> str | None:
+        for name in ("sessionid", "session_id"):
+            value = self.session.cookies.get(name)
+            if value:
+                return value
+        return None
+
+    def _login_form(self, username: str, password: str, *, role: str | None = None) -> None:
         html = self._load_login_page()
         token = _extract_csrf(html) or self._csrf_token()
         if not token:
@@ -176,13 +301,16 @@ class KidsnoteClient:
         if role and ("/accounts/role" in resp.url or "role" in body[:5000]):
             self._select_role(role, resp.text)
 
-        if not self.is_authenticated():
-            raise AuthError(
-                "로그인 요청은 통과했지만 아이 정보를 읽지 못했습니다.\n"
-                "  · 키즈노트 웹에서 로그인 후 추가 단계(역할 선택 등)가 있는지 확인해 주세요.\n"
-                "    있다면 config.toml 에 role = \"father\" 또는 \"mother\" 를 넣어 보세요.\n"
-                "  · 그래도 안 되면 `kidscraw doctor` 로 어느 단계에서 막히는지 확인할 수 있습니다."
-            )
+        self._me_cache = None
+
+    def _maybe_select_role(self, nickname: str) -> None:
+        """JSON 로그인 뒤에도 역할 선택이 남아 있으면 처리한다."""
+        try:
+            resp = self._request("GET", f"{BASE_URL}/")
+        except KidsnoteError:
+            return
+        if "/accounts/role" in resp.url:
+            self._select_role(nickname, resp.text)
 
     def _select_role(self, nickname: str, page_html: str) -> None:
         token = _extract_csrf(page_html) or self._csrf_token()
@@ -306,6 +434,39 @@ class KidsnoteClient:
         ids.update(re.findall(r'"child"\s*:\s*(\d+)', html))
         return [{"id": int(value)} for value in sorted(ids, key=int)]
 
+    def resolve_kind_url(self, child_id: str, kind: str) -> str:
+        """이 종류의 목록을 실제로 주는 주소를 찾아 기억해 둔다."""
+        try:
+            candidates = KIND_PATH_CANDIDATES[kind]
+        except KeyError:
+            raise KidsnoteError(f"지원하지 않는 종류: {kind}") from None
+
+        cache_key = (str(child_id), kind)
+        cached = self._kind_urls.get(cache_key)
+        if cached:
+            return cached
+
+        errors: list[str] = []
+        for path in candidates:
+            url = BASE_URL + path.format(child=child_id)
+            try:
+                data = self.get_json(url, params={"page_size": 1, "tz": self.timezone})
+            except AuthError:
+                raise
+            except KidsnoteError as exc:
+                errors.append(f"{path}: {exc}")
+                continue
+            if isinstance(data, dict) and ("results" in data or "count" in data):
+                self._kind_urls[cache_key] = url
+                if path != candidates[0]:
+                    log.info("%s 목록은 %s 에서 받습니다", kind, path)
+                return url
+            errors.append(f"{path}: results/count 가 없는 응답")
+
+        raise KidsnoteError(
+            f"{kind} 목록 주소를 찾지 못했습니다.\n  - " + "\n  - ".join(errors)
+        )
+
     def iter_entries(
         self,
         child_id: str,
@@ -315,12 +476,7 @@ class KidsnoteClient:
         max_pages: int | None = None,
     ) -> Iterator[dict[str, Any]]:
         """알림장/앨범을 최신순으로 하나씩 내놓는다 (페이지네이션 자동 처리)."""
-        try:
-            path = KIND_PATHS[kind]
-        except KeyError:
-            raise KidsnoteError(f"지원하지 않는 종류: {kind}") from None
-
-        url: str | None = BASE_URL + path.format(child=child_id)
+        url: str | None = self.resolve_kind_url(child_id, kind)
         params: dict[str, Any] | None = {
             "page_size": page_size,
             "tz": self.timezone,
@@ -345,11 +501,10 @@ class KidsnoteClient:
             url = data.get("next") or None
 
     def count_entries(self, child_id: str, kind: str = "reports") -> int | None:
-        path = KIND_PATHS.get(kind)
-        if not path:
+        if kind not in KIND_PATH_CANDIDATES:
             return None
         data = self.get_json(
-            BASE_URL + path.format(child=child_id),
+            self.resolve_kind_url(child_id, kind),
             params={"page_size": 1, "tz": self.timezone, "child": child_id},
         )
         count = data.get("count") if isinstance(data, dict) else None
@@ -444,6 +599,52 @@ _ERROR_RE = re.compile(r'class="[^"]*(?:error|alert)[^"]*"[^>]*>\s*([^<]{2,120})
 def _extract_error_message(html: str) -> str:
     match = _ERROR_RE.search(html)
     return match.group(1).strip() if match else ""
+
+
+def _api_message(resp: requests.Response) -> str:
+    """API 오류 응답에서 사람이 읽을 메시지를 뽑아낸다."""
+    try:
+        data = resp.json()
+    except ValueError:
+        return resp.text.strip()[:200]
+    if isinstance(data, str):
+        return data[:200]
+    if isinstance(data, dict):
+        for key in ("detail", "message", "error", "msg", "reason"):
+            value = data.get(key)
+            if isinstance(value, str) and value:
+                return value[:200]
+        parts = []
+        for key, value in data.items():
+            if isinstance(value, list) and value and isinstance(value[0], str):
+                parts.append(f"{key}: {value[0]}")
+            elif isinstance(value, str):
+                parts.append(f"{key}: {value}")
+        return "; ".join(parts)[:200]
+    return ""
+
+
+def _missing_field_names(resp: requests.Response) -> list[str]:
+    """400 응답이 '이 필드가 필요하다'고 알려 주면 그 이름들을 뽑는다.
+
+    Django REST 는 {"username": ["This field is required."]} 처럼 돌려주므로
+    이걸 읽으면 아이디 필드 이름을 추측하지 않고 알아낼 수 있다.
+    """
+    try:
+        data = resp.json()
+    except ValueError:
+        return []
+    if not isinstance(data, dict):
+        return []
+    names: list[str] = []
+    for key, value in data.items():
+        if not isinstance(key, str) or key.startswith("_"):
+            continue
+        text = " ".join(value) if isinstance(value, list) else str(value)
+        lowered = text.lower()
+        if "required" in lowered or "필수" in text or "blank" in lowered or "없습니다" in text:
+            names.append(key)
+    return names
 
 
 def _balanced_slice(text: str, start: int, open_ch: str, close_ch: str) -> str | None:
