@@ -7,9 +7,14 @@
 # 환경변수 KIDSNOTE_PASSWORD 를 쓰거나, 실행할 때마다 입력하면 됩니다.
 
 [auth]
-username = "키즈노트_아이디"
+# 어린이집에서 안내받은 휴대폰 번호(또는 이메일)가 아이디입니다.
+username = "01012345678"
 # password = "키즈노트_비밀번호"      # 생략 가능 (환경변수 KIDSNOTE_PASSWORD 또는 실행 시 입력)
 # role = "father"                     # 로그인 후 역할 선택 화면이 뜰 때만 사용: father / mother / etc
+#
+# 카카오·네이버 계정으로 키즈노트를 쓰신다면 여기는 비워 두고,
+# 브라우저에서 복사한 쿠키로 로그인하세요:
+#   kidscraw login --cookie "sessionid=붙여넣기"
 
 [storage]
 # 알림장 원문(SQLite)과 사진이 저장될 폴더

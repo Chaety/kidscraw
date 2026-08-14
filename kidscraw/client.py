@@ -192,6 +192,34 @@ class KidsnoteClient:
             allow_redirects=True,
         )
 
+    def login_with_cookies(self, cookie_string: str) -> None:
+        """브라우저에서 복사한 쿠키로 로그인 상태를 이어받는다.
+
+        카카오·네이버 소셜 로그인을 쓰는 계정은 아이디/비밀번호 폼이 없어서
+        이 방법을 써야 한다. 브라우저에서 이미 로그인한 세션을 그대로 빌려 온다.
+        """
+        cookies = parse_cookie_string(cookie_string)
+        if not cookies:
+            raise KidsnoteError(
+                "쿠키를 읽지 못했습니다. 'sessionid=값' 형태이거나 개발자도구에서 복사한 "
+                "Cookie 헤더 전체여야 합니다."
+            )
+        if not any(name.lower() in ("sessionid", "session_id") for name in cookies):
+            raise KidsnoteError(
+                "sessionid 쿠키가 없습니다. 브라우저 개발자도구(F12) → Application →\n"
+                "Cookies → https://www.kidsnote.com 에서 sessionid 값을 복사해 주세요."
+            )
+
+        for name, value in cookies.items():
+            self.session.cookies.set(name, value, domain="www.kidsnote.com", path="/")
+        self._me_cache = None
+
+        if not self.is_authenticated():
+            raise AuthError(
+                "쿠키를 넣었지만 인증되지 않았습니다. 값이 잘렸거나 이미 만료됐을 수 있습니다.\n"
+                "브라우저에서 키즈노트에 다시 로그인한 뒤 sessionid 를 새로 복사해 주세요."
+            )
+
     def is_authenticated(self) -> bool:
         try:
             self.me()
@@ -369,6 +397,35 @@ _ERROR_RE = re.compile(r'class="[^"]*(?:error|alert)[^"]*"[^>]*>\s*([^<]{2,120})
 def _extract_error_message(html: str) -> str:
     match = _ERROR_RE.search(html)
     return match.group(1).strip() if match else ""
+
+
+def parse_cookie_string(raw: str) -> dict[str, str]:
+    """개발자도구에서 복사한 쿠키 문자열을 이름→값으로.
+
+    받아들이는 형태:
+      "sessionid=abc123"
+      "sessionid=abc123; csrftoken=xyz"
+      "Cookie: sessionid=abc123; ..."      (헤더째 복사)
+      여러 줄로 붙여넣은 이름/값 표
+    """
+    text = (raw or "").strip()
+    if not text:
+        return {}
+    if text.lower().startswith("cookie:"):
+        text = text.split(":", 1)[1]
+
+    cookies: dict[str, str] = {}
+    # 줄바꿈과 세미콜론 둘 다 구분자로 본다.
+    for chunk in re.split(r"[;\n]", text):
+        chunk = chunk.strip()
+        if not chunk or "=" not in chunk:
+            continue
+        name, _, value = chunk.partition("=")
+        name = name.strip()
+        value = value.strip().strip('"')
+        if name and value:
+            cookies[name] = value
+    return cookies
 
 
 def _find_children(payload: Any, _depth: int = 0) -> list[dict[str, Any]] | None:

@@ -23,9 +23,33 @@ log = logging.getLogger("kidscraw")
 # ----------------------------------------------------------------------
 
 
-def make_client(cfg: Config, *, login: bool = True, force_login: bool = False) -> KidsnoteClient:
-    """저장된 세션을 먼저 써보고, 안 되면 로그인한다."""
+SOCIAL_LOGIN_HELP = """
+카카오·네이버 계정으로 키즈노트를 쓰신다면 아이디/비밀번호 로그인이 안 됩니다.
+브라우저에서 이미 로그인한 세션을 빌려 오세요:
+
+  1. 크롬에서 https://www.kidsnote.com 에 로그인
+  2. F12 → Application 탭 → 왼쪽 Cookies → https://www.kidsnote.com
+  3. sessionid 의 Value 를 복사
+  4. kidscraw login --cookie "sessionid=붙여넣기"
+"""
+
+
+def make_client(
+    cfg: Config,
+    *,
+    login: bool = True,
+    force_login: bool = False,
+    cookie: str | None = None,
+) -> KidsnoteClient:
+    """저장된 세션 → 쿠키 → 아이디/비밀번호 순으로 인증을 시도한다."""
     client = KidsnoteClient(timezone=cfg.timezone, delay=cfg.delay)
+
+    if cookie:
+        client.login_with_cookies(cookie)
+        client.save_session(cfg.session_path)
+        print("브라우저 세션을 이어받았습니다. 세션을 저장했습니다.")
+        return client
+
     if not force_login and client.load_session(cfg.session_path):
         if client.is_authenticated():
             return client
@@ -36,7 +60,10 @@ def make_client(cfg: Config, *, login: bool = True, force_login: bool = False) -
         raise AuthError("로그인이 필요합니다. `kidscraw login` 을 먼저 실행하세요.")
 
     username, password = cfg.require_credentials()
-    client.login(username, password, role=cfg.role)
+    try:
+        client.login(username, password, role=cfg.role)
+    except (AuthError, KidsnoteError) as exc:
+        raise type(exc)(f"{exc}\n{SOCIAL_LOGIN_HELP}") from exc
     client.save_session(cfg.session_path)
     print("로그인 성공. 세션을 저장했습니다.")
     return client
@@ -91,7 +118,10 @@ def cmd_init(args: argparse.Namespace, cfg: Config) -> int:
 
 def cmd_login(args: argparse.Namespace, cfg: Config) -> int:
     cfg.ensure_dirs()
-    client = make_client(cfg, force_login=True)
+    cookie = args.cookie
+    if cookie == "-":  # 파이프로 넘길 때: echo "sessionid=..." | kidscraw login --cookie -
+        cookie = sys.stdin.read()
+    client = make_client(cfg, force_login=True, cookie=cookie)
     children = client.children()
     if not children:
         print("로그인은 됐지만 연결된 아이가 없습니다.")
@@ -339,6 +369,11 @@ def build_parser() -> argparse.ArgumentParser:
     p.set_defaults(func=cmd_init)
 
     p = sub.add_parser("login", help="로그인하고 세션 저장")
+    p.add_argument(
+        "--cookie",
+        help='카카오·네이버 로그인 계정용. 브라우저에서 복사한 "sessionid=..." '
+        "(- 를 주면 표준입력에서 읽습니다)",
+    )
     p.set_defaults(func=cmd_login)
 
     p = sub.add_parser("children", help="아이 목록 보기")

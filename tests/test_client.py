@@ -250,3 +250,65 @@ def test_download_writes_file(tmp_path: Path):
     assert client.download("https://img.example/a.jpg", dest) == len(body)
     assert dest.read_bytes() == body
     assert not (tmp_path / "a.jpg.part").exists()
+
+
+# ----------------------------------------------------------------------
+# 쿠키 로그인 (카카오·네이버 계정용)
+# ----------------------------------------------------------------------
+
+
+def test_parse_cookie_string_accepts_common_shapes():
+    from kidscraw.client import parse_cookie_string
+
+    assert parse_cookie_string("sessionid=abc123") == {"sessionid": "abc123"}
+    assert parse_cookie_string("sessionid=abc; csrftoken=xyz") == {
+        "sessionid": "abc",
+        "csrftoken": "xyz",
+    }
+    assert parse_cookie_string("Cookie: sessionid=abc; foo=bar")["sessionid"] == "abc"
+    assert parse_cookie_string(' sessionid = "abc" ') == {"sessionid": "abc"}
+    assert parse_cookie_string("sessionid=abc\ncsrftoken=xyz") == {
+        "sessionid": "abc",
+        "csrftoken": "xyz",
+    }
+    assert parse_cookie_string("") == {}
+    assert parse_cookie_string("쓰레기값") == {}
+
+
+def test_login_with_cookies_authenticates():
+    me = json.dumps({"children": [{"id": 777, "name": "하늘"}]})
+    session = FakeSession(
+        {"/api/v1/me/info/": make_response(url=f"{BASE_URL}/api/v1/me/info/", body=me)}
+    )
+    client = KidsnoteClient(session=session, delay=0)
+    client.login_with_cookies("sessionid=abc123; csrftoken=xyz")
+
+    assert session.cookies.get("sessionid") == "abc123"
+    assert client.children()[0]["id"] == 777
+
+
+def test_login_with_cookies_requires_sessionid():
+    client = KidsnoteClient(session=FakeSession({}), delay=0)
+    with pytest.raises(KidsnoteError, match="sessionid"):
+        client.login_with_cookies("csrftoken=xyz")
+
+
+def test_login_with_cookies_rejects_garbage():
+    client = KidsnoteClient(session=FakeSession({}), delay=0)
+    with pytest.raises(KidsnoteError, match="쿠키를 읽지 못했습니다"):
+        client.login_with_cookies("   ")
+
+
+def test_expired_cookie_gives_actionable_error():
+    session = FakeSession(
+        {
+            "/api/": make_response(
+                url=f"{BASE_URL}/kr/login",
+                body="<html>로그인</html>",
+                content_type="text/html",
+            )
+        }
+    )
+    client = KidsnoteClient(session=session, delay=0)
+    with pytest.raises(AuthError, match="다시 로그인한 뒤 sessionid"):
+        client.login_with_cookies("sessionid=stale")

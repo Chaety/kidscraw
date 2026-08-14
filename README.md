@@ -43,6 +43,25 @@ kidscraw pdf --out 우리아이.pdf  # 인쇄용 PDF
 > **본인 PC에서 실행하세요.** 키즈노트 비밀번호가 필요하고, 사진에는 다른 아이가 함께 찍혀
 > 있을 수 있습니다. 공용 서버나 임시 클라우드 환경에 계정을 붙이지 마세요.
 
+### 카카오·네이버 계정으로 쓰신다면
+
+키즈노트 로그인은 세 갈래입니다 — 자체 계정(휴대폰번호+비밀번호), 카카오, 네이버.
+소셜 로그인 계정은 아이디/비밀번호 폼이 없으므로, **브라우저에서 이미 로그인한 세션을
+빌려 옵니다.**
+
+1. 크롬에서 https://www.kidsnote.com 에 평소처럼 로그인
+2. `F12` → **Application** 탭 → 왼쪽 **Cookies** → `https://www.kidsnote.com`
+3. `sessionid` 의 **Value** 를 복사
+4. 아래 명령 실행
+
+```bash
+kidscraw login --cookie "sessionid=여기에붙여넣기"
+```
+
+한 번만 하면 `data/session.json` 에 저장돼서 다음부터는 `kidscraw sync` 만 하면 됩니다.
+세션이 만료되면 같은 방법으로 다시 넣으세요. 명령 기록에 남기기 싫으면
+`--cookie -` 로 표준입력에서 읽힐 수도 있습니다.
+
 ### `kidscraw doctor` — 계정을 처음 붙일 때
 
 키즈노트는 공개 API가 아니라서 필드 이름이 바뀔 수 있습니다. `doctor` 는 로그인부터 사진
@@ -82,7 +101,7 @@ kidscraw doctor --out 진단.txt     # 파일로 저장해서 공유
 | 명령 | 하는 일 |
 |---|---|
 | `kidscraw init` | 설정 파일(`config.toml`) 생성 |
-| `kidscraw login` | 로그인 후 세션 저장 (다음부터 비밀번호 입력 불필요) |
+| `kidscraw login` | 로그인 후 세션 저장 (소셜 로그인은 `--cookie`) |
 | `kidscraw doctor` | 계정 연결 진단 (처음 붙일 때 여기부터) |
 | `kidscraw children` | 계정에 연결된 아이와 ID 확인 |
 | `kidscraw sync` | 새 글·사진 수집 (증분) |
@@ -161,8 +180,9 @@ kidscraw pdf --font ~/Downloads/NanumGothic.ttf   # 폰트를 직접 지정
 
 ```toml
 [auth]
-username = "키즈노트_아이디"
-# password = "..."       # 비워두면 환경변수 KIDSNOTE_PASSWORD 또는 실행 시 입력
+username = "01012345678"   # 어린이집에서 안내받은 휴대폰 번호(또는 이메일)가 아이디
+# password = "..."         # 비워두면 환경변수 KIDSNOTE_PASSWORD 또는 실행 시 입력
+                           # 카카오·네이버 계정이면 둘 다 비우고 login --cookie 를 쓰세요
 
 [storage]
 data_dir = "./data"
@@ -200,7 +220,8 @@ data/
 ## 문제가 생기면
 
 **로그인이 안 돼요** — 키즈노트 웹(https://www.kidsnote.com)에서 같은 아이디로 로그인되는지
-먼저 확인하세요. 로그인 후 역할(엄마/아빠) 선택 화면이 뜬다면 `config.toml` 에
+먼저 확인하세요. 카카오·네이버로 가입하셨다면 위의 `--cookie` 방법을 쓰세요.
+로그인 후 역할(엄마/아빠) 선택 화면이 뜬다면 `config.toml` 에
 `role = "father"` (또는 `"mother"`)를 추가하세요.
 
 **글은 받아지는데 사진이 비어요** — `kidscraw doctor` 를 먼저 실행하세요. 사진 키가 바뀌었다면
@@ -215,7 +236,7 @@ data/
 
 ```bash
 pip install -e ".[dev,pdf]"
-pytest            # 네트워크 없이 도는 71개 테스트
+pytest            # 네트워크 없이 도는 76개 테스트
 ```
 
 `tests/` 는 가짜 클라이언트로 로그인·페이지네이션·증분 수집·사진 중복 제거·조판·PDF 생성을
