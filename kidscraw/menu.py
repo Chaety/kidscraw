@@ -38,8 +38,9 @@ def build_items() -> list[Item]:
         Item("2", "연결 진단", "처음이라면 여기부터", argv=["doctor", "--out", "진단.txt"]),
         Item("3", "전부 수집", "첫 알림장까지 — 처음 한 번만", argv=["sync", "--full"]),
         Item("4", "새 글만 수집", "평소에는 이걸로", argv=["sync"]),
-        Item("5", "책 만들기 + 열기", "", argv=["book", "--open"]),
+        Item("5", "책 만들기 + 열기", "전체를 한 권으로", argv=["book", "--open"]),
         Item("6", "PDF 만들기", "", argv=["pdf", "--out", "우리아이_알림장.pdf"]),
+        Item("A", "기간별로 나눠 만들기", "연도·학기·월 단위로 여러 권", action=_split_books),
         Item("7", "지금까지 모은 현황", "", argv=["stats"]),
         Item("8", "설정 파일 열기", "아이디 등을 고칠 때", action=_open_config),
         Item("9", "최신 버전으로 업데이트", "고쳐진 게 있을 때", action=_update),
@@ -253,6 +254,20 @@ def _overlay(source: Path, root: Path) -> tuple[int, bool]:
         copied += 1
 
     return copied, launcher_changed
+
+
+def _split_books(cfg: Config) -> int:
+    print("  어떤 단위로 나눌까요?")
+    print("    1  연도별   (2024년, 2025년 …)")
+    print("    2  학기별   (2025년 1학기, 2025년 2학기 …)")
+    print("    3  월별     (2025년 3월, 4월 …)")
+    print()
+    choice = input("  번호: ").strip()
+    split = {"1": "year", "2": "semester", "3": "month"}.get(choice)
+    if split is None:
+        print("  그런 번호는 없습니다.")
+        return 1
+    return _run(["book", "--split", split, "--open"])
 
 
 def _open_config(cfg: Config) -> int:

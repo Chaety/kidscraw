@@ -77,6 +77,16 @@ KIND_PATH_CANDIDATES = {
         "/api/v1_2/children/{child}/notices/",
         "/api/web/children/{child}/notices/",
     ),
+    # '추억보기' — 지난 어린이집·학기까지 포함한 전체 기록.
+    # 실제 주소를 몰라 후보를 늘어놓고 doctor 가 찔러 보게 한다.
+    "memories": (
+        "/api/v1_2/children/{child}/memories/",
+        "/api/v1/children/{child}/memories/",
+        "/api/web/children/{child}/memories/",
+        "/api/v1_2/children/{child}/memory/",
+        "/api/v1_2/children/{child}/albums/memories/",
+        "/api/v1_2/children/{child}/reports/memories/",
+    ),
 }
 KIND_PATHS = {kind: paths[0] for kind, paths in KIND_PATH_CANDIDATES.items()}
 

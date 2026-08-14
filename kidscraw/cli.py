@@ -191,7 +191,10 @@ def cmd_sync(args: argparse.Namespace, cfg: Config) -> int:
 
 
 def cmd_book(args: argparse.Namespace, cfg: Config) -> int:
-    from kidscraw.book import build_book
+    from kidscraw.book import build_book, list_periods, period_bounds
+
+    if getattr(args, "split", None):
+        return _build_split_books(args, cfg, build_book, list_periods, period_bounds)
 
     out_dir = Path(args.out) if args.out else cfg.book_dir
     with open_store(cfg) as store:
@@ -213,6 +216,81 @@ def cmd_book(args: argparse.Namespace, cfg: Config) -> int:
     if args.open:
         webbrowser.open(result.output.resolve().as_uri())
     return 0
+
+
+def _build_split_books(args, cfg: Config, build_book, list_periods, period_bounds) -> int:
+    """기간별로 책을 따로 만든다."""
+    base = Path(args.out) if args.out else cfg.book_dir
+    kinds = parse_kinds(args.kinds, cfg)
+
+    with open_store(cfg) as store:
+        periods = list_periods(store, args.split, child_id=args.child, kinds=kinds)
+        if not periods:
+            print("나눌 기록이 없습니다.")
+            return 1
+
+        print(f"{len(periods)}개 묶음으로 나눕니다 ({args.split})")
+        made = []
+        for period in periods:
+            since, until = period_bounds(period["key"], args.split)
+            out_dir = base / period["key"]
+            result = build_book(
+                store,
+                out_dir,
+                child_id=args.child,
+                kinds=kinds,
+                since=max(since, args.since) if args.since else since,
+                until=min(until, args.until) if args.until else until,
+                photos_per_page=args.photos_per_page or cfg.photos_per_page,
+                title=args.title or f"{period['label']}",
+            )
+            made.append((period, result))
+            print(f"  · {period['label']:<14} 글 {result.entries}편 · {result.pages}쪽  → {out_dir}")
+
+    _write_period_index(base, made)
+    print(f"\n전체 목차: {base / 'index.html'}")
+    if args.open:
+        webbrowser.open((base / "index.html").resolve().as_uri())
+    return 0
+
+
+def _write_period_index(base: Path, made: list) -> None:
+    """묶음들을 한눈에 보고 골라 들어가는 표지 페이지."""
+    cards = "\n".join(
+        f'<a class="card" href="{period["key"]}/index.html">'
+        f'<span class="label">{period["label"]}</span>'
+        f'<span class="meta">글 {result.entries}편 · 사진 {result.photos}장 · {result.pages}쪽</span>'
+        f'<span class="span">{period["first"]} ~ {period["last"]}</span></a>'
+        for period, result in made
+    )
+    (base / "index.html").write_text(
+        PERIOD_INDEX_TEMPLATE.replace("__CARDS__", cards), encoding="utf-8"
+    )
+
+
+PERIOD_INDEX_TEMPLATE = """<!doctype html>
+<html lang="ko"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>알림장 포토북</title>
+<style>
+  :root { --page:#5c6478; --rose:#c9a49c; --cream:#f3ece4; }
+  body { margin:0; padding:40px 24px; background:#2a2724; color:var(--cream);
+         font-family:"Pretendard","Apple SD Gothic Neo","Malgun Gothic",system-ui,sans-serif; }
+  h1 { font-size:22px; font-weight:600; margin:0 0 24px; text-align:center; letter-spacing:.02em; }
+  .grid { display:grid; gap:14px; max-width:900px; margin:0 auto;
+          grid-template-columns:repeat(auto-fill,minmax(240px,1fr)); }
+  .card { display:flex; flex-direction:column; gap:6px; padding:20px;
+          background:var(--page); border-radius:6px; text-decoration:none; color:inherit;
+          transition:transform .15s ease, box-shadow .15s ease; }
+  .card:hover { transform:translateY(-2px); box-shadow:0 8px 20px rgba(0,0,0,.35); }
+  .label { font-size:19px; font-weight:600; }
+  .meta { font-size:12.5px; opacity:.8; }
+  .span { font-size:11.5px; color:var(--rose); font-variant-numeric:tabular-nums; }
+</style></head>
+<body><h1>알림장 포토북</h1><div class="grid">
+__CARDS__
+</div></body></html>
+"""
 
 
 def cmd_pdf(args: argparse.Namespace, cfg: Config) -> int:
@@ -444,6 +522,11 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--until", help="YYYY-MM-DD")
     p.add_argument("--photos-per-page", type=int, help="한 쪽에 넣을 사진 수")
     p.add_argument("--title", help="책 제목")
+    p.add_argument(
+        "--split",
+        choices=["year", "semester", "month"],
+        help="기간별로 나눠 여러 권으로 (연도/학기/월)",
+    )
     p.add_argument("--open", action="store_true", help="만든 뒤 브라우저로 열기")
     p.set_defaults(func=cmd_book)
 

@@ -355,3 +355,29 @@ def test_zip_update_ignores_path_traversal(monkeypatch, tmp_path):
     menu._update_from_zip(root)
 
     assert not outside.exists()
+
+
+# ----------------------------------------------------------------------
+# 기간별로 나눠 만들기
+# ----------------------------------------------------------------------
+
+
+def test_split_menu_item_exists():
+    keys = {item.key for item in menu.build_items()}
+    assert "A" in keys
+
+
+@pytest.mark.parametrize(
+    "answer,split",
+    [("1", "year"), ("2", "semester"), ("3", "month")],
+)
+def test_split_choices(monkeypatch, cfg, recorded, answer, split):
+    feed(monkeypatch, ["A", answer, "", "0"])
+    menu.run_menu(cfg)
+    assert recorded == [["book", "--split", split, "--open"]]
+
+
+def test_bad_split_choice_does_nothing(monkeypatch, cfg, recorded):
+    feed(monkeypatch, ["A", "9", "", "0"])
+    menu.run_menu(cfg)
+    assert recorded == []

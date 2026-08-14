@@ -264,12 +264,44 @@ def run_doctor(
 
         _diagnose_items(diag, kind, child_id, items, show_values=show_values)
 
+    # ---- 3.5 '추억보기' 경로 찾기 ---------------------------------------
+    if "memories" not in kinds:
+        diag.say()
+        diag.say("[3+] '추억보기' 경로 탐색")
+        _probe_memories(diag, client, child_id)
+
     # ---- 4. 사진 실제 다운로드 -----------------------------------------
     diag.say()
     diag.say("[4] 사진 다운로드")
     _check_download(diag, client, child_id, kinds)
 
     return diag
+
+
+def _probe_memories(diag: Diagnosis, client: Any, child_id: str) -> None:
+    """지난 어린이집·학기까지 담긴 목록이 따로 있는지 찔러 본다.
+
+    키즈노트 앱의 '추억보기'가 그런 화면이다. 주소를 몰라 후보를 하나씩
+    시도하고, 응답하는 것이 있으면 알려 준다.
+    """
+    resolver = getattr(client, "resolve_kind_url", None)
+    if resolver is None:
+        return
+    try:
+        url = resolver(child_id, "memories")
+    except KidsnoteError:
+        diag.warn(
+            "'추억보기' 전용 주소는 못 찾았습니다 (알림장 목록만으로 수집합니다)",
+            "키즈노트 웹에서 '추억보기' 화면을 열고 개발자도구 Network → Fetch/XHR 의 "
+            "/api/ 주소를 확인해 kidscraw/client.py 의 "
+            'KIND_PATH_CANDIDATES["memories"] 에 넣어 주시면 지난 어린이집 기록까지 '
+            "받을 수 있습니다.",
+        )
+        return
+    diag.good(f"'추억보기' 주소를 찾았습니다: {_path(url)}")
+    diag.hints.append(
+        "config.toml 의 kinds 에 \"memories\" 를 추가하면 이 경로도 함께 수집합니다."
+    )
 
 
 def _report_empty_list(diag: Diagnosis, client: Any, child_id: str, kind: str) -> None:

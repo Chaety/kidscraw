@@ -412,3 +412,79 @@ INDEX_TEMPLATE = """<!doctype html>
 </body>
 </html>
 """
+
+
+# ----------------------------------------------------------------------
+# 기간별로 나누기
+# ----------------------------------------------------------------------
+
+SEMESTER_LABELS = {1: "1학기", 2: "2학기"}
+
+
+def period_of(date: str, split: str) -> tuple[str, str] | None:
+    """날짜가 어느 묶음에 속하는지. (키, 사람이 읽을 이름)
+
+    학기는 한국 어린이집 기준으로 3~8월을 1학기, 9~2월을 2학기로 본다.
+    2학기는 해를 넘기므로 시작 연도를 키로 쓴다.
+    """
+    if not date or len(date) < 7:
+        return None
+    year, month = int(date[:4]), int(date[5:7])
+
+    if split == "year":
+        return f"{year}", f"{year}년"
+    if split == "month":
+        return f"{year}-{month:02d}", f"{year}년 {month}월"
+    if split == "semester":
+        if 3 <= month <= 8:
+            return f"{year}-1", f"{year}년 1학기"
+        start = year if month >= 9 else year - 1
+        return f"{start}-2", f"{start}년 2학기"
+    raise ValueError(f"모르는 나누기 단위: {split}")
+
+
+def period_bounds(key: str, split: str) -> tuple[str, str]:
+    """묶음 키를 (시작일, 끝일) 로."""
+    if split == "year":
+        return f"{key}-01-01", f"{key}-12-31"
+    if split == "month":
+        year, month = key.split("-")
+        last = _last_day(int(year), int(month))
+        return f"{key}-01", f"{key}-{last:02d}"
+    if split == "semester":
+        year, half = key.split("-")
+        year = int(year)
+        if half == "1":
+            return f"{year}-03-01", f"{year}-08-31"
+        return f"{year}-09-01", f"{year + 1}-02-{_last_day(year + 1, 2):02d}"
+    raise ValueError(f"모르는 나누기 단위: {split}")
+
+
+def _last_day(year: int, month: int) -> int:
+    import calendar
+
+    return calendar.monthrange(year, month)[1]
+
+
+def list_periods(
+    store: Storage,
+    split: str,
+    *,
+    child_id: str | None = None,
+    kinds: list[str] | None = None,
+) -> list[dict[str, Any]]:
+    """모아 둔 기록을 기간별로 묶어 목록을 만든다."""
+    buckets: dict[str, dict[str, Any]] = {}
+    for row in store.iter_entries(
+        child_id=child_id, kinds=kinds or ["reports", "albums"], ascending=True
+    ):
+        found = period_of(row["date"], split)
+        if not found:
+            continue
+        key, label = found
+        bucket = buckets.setdefault(
+            key, {"key": key, "label": label, "entries": 0, "first": row["date"], "last": row["date"]}
+        )
+        bucket["entries"] += 1
+        bucket["last"] = row["date"]
+    return [buckets[key] for key in sorted(buckets)]
