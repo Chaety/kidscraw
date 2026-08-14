@@ -80,15 +80,25 @@ def run_menu(cfg: Config) -> int:
             return 0
 
         print()
+        code = 1
         try:
             if item.action is not None:
-                item.action(cfg)
+                code = item.action(cfg) or 0
             elif item.argv:
-                _run(item.argv)
+                code = _run(item.argv)
         except KeyboardInterrupt:
             print("\n  중단했습니다.")
         except Exception as exc:  # 메뉴가 통째로 죽지 않도록
             print(f"  오류: {exc}")
+
+        # 업데이트 뒤에는 **반드시 새로 실행해야 한다.** 파이썬은 이미 읽어 둔
+        # 옛 코드를 메모리에 그대로 들고 있어서, 같은 창에서 이어 쓰면 새 파일과
+        # 옛 파일이 섞인다 ("cannot import name ..."). 그래서 여기서 끝낸다.
+        if item.key == "9" and code == 0:
+            print()
+            print("  이 창을 닫고 다시 실행해 주세요. (지금 이어서 쓰면 옛 코드가 섞입니다)")
+            _pause()
+            return 0
 
         _pause()
 
@@ -184,9 +194,83 @@ def _update(cfg: Config) -> int:
         [sys.executable, "-m", "pip", "install", "-e", ".[pdf]", "--quiet"],
         cwd=root,
     )
+
+    # 새 파일과 옛 파일이 섞이면 'cannot import name ...' 같은 오류가 난다.
+    # 덮어쓰기가 한 파일이라도 빠졌는지 여기서 확인하고, 그러면 통째로 다시 받는다.
+    _clear_pycache(root)
+    problem = _verify_install(root)
+    if problem:
+        print()
+        print(f"  받은 코드가 온전하지 않습니다:\n    {problem}")
+        if has_git:
+            print("  코드를 통째로 다시 받아 맞추겠습니다...")
+            if _adopt_git(root) == 0:
+                _clear_pycache(root)
+                problem = _verify_install(root)
+        if problem:
+            print()
+            print("  자동으로 고치지 못했습니다. 폴더를 새로 받아 주세요:")
+            print(f"    {ZIP_URL}")
+            return 1
+        print("  고쳤습니다.")
+
     print()
+    print(f"  버전: {_version_line(root)}")
     print("  업데이트했습니다. 바뀐 내용을 적용하려면 이 창을 닫고 다시 실행해 주세요.")
     return 0
+
+
+def _clear_pycache(root: Path) -> None:
+    """파이썬이 캐시해 둔 옛 바이트코드를 지운다."""
+    import shutil
+
+    for path in root.rglob("__pycache__"):
+        if ".venv" in path.parts or ".git" in path.parts:
+            continue
+        shutil.rmtree(path, ignore_errors=True)
+
+
+def _verify_install(root: Path) -> str:
+    """받은 코드가 실제로 불러와지는지 확인. 문제가 있으면 그 내용을 돌려준다."""
+    import subprocess
+
+    check = subprocess.run(
+        [sys.executable, "-c", "import kidscraw.cli, kidscraw.book, kidscraw.pdf"],
+        cwd=root,
+        capture_output=True,
+        text=True,
+    )
+    if check.returncode == 0:
+        return ""
+    lines = [line for line in (check.stderr or "").strip().splitlines() if line.strip()]
+    return lines[-1] if lines else "알 수 없는 오류"
+
+
+def _version_line(root: Path) -> str:
+    """지금 쓰고 있는 코드가 언제 것인지."""
+    import subprocess
+
+    try:
+        result = subprocess.run(
+            ["git", "log", "-1", "--format=%h  %ad  %s", "--date=short"],
+            cwd=root,
+            capture_output=True,
+            text=True,
+        )
+        stdout = (getattr(result, "stdout", "") or "").strip()
+        if result.returncode == 0 and stdout:
+            return stdout
+    except OSError:
+        pass
+
+    newest = max(
+        (path.stat().st_mtime for path in (root / "kidscraw").glob("*.py")), default=0
+    )
+    if not newest:
+        return "알 수 없음"
+    from datetime import datetime
+
+    return datetime.fromtimestamp(newest).strftime("%Y-%m-%d %H:%M 파일 기준")
 
 
 def _update_from_zip(root: Path) -> int:
@@ -234,9 +318,15 @@ def _update_from_zip(root: Path) -> int:
             print("  받은 내용이 kidscraw 가 아닌 것 같아 중단합니다.")
             return 1
 
-        copied, launcher_changed = _overlay(source, root)
+        copied, launcher_changed, failed = _overlay(source, root)
 
     print(f"  파일 {copied}개를 갱신했습니다.")
+    if failed:
+        print(f"  ! {len(failed)}개는 덮어쓰지 못했습니다:")
+        for name in failed[:5]:
+            print(f"      {name}")
+        print("    (다른 프로그램이 파일을 열고 있으면 그렇습니다)")
+        return 1
     if launcher_changed:
         print()
         print("  ! 실행기(kidscraw-windows.bat) 자체가 바뀌었습니다.")
@@ -303,14 +393,20 @@ def _safe_extract(archive: "zipfile.ZipFile", dest: Path) -> None:  # noqa: F821
         archive.extract(member, dest)
 
 
-def _overlay(source: Path, root: Path) -> tuple[int, bool]:
-    """새 파일들을 기존 폴더에 덮어쓴다. 내 데이터는 건드리지 않는다."""
+def _overlay(source: Path, root: Path) -> tuple[int, bool, list[str]]:
+    """새 파일들을 기존 폴더에 덮어쓴다. 내 데이터는 건드리지 않는다.
+
+    한 파일에서 막혔다고 도중에 멈추면 새 파일과 옛 파일이 섞인 채로 남는다
+    (그러면 'cannot import name ...' 같은 오류가 난다). 막힌 파일은 적어 두고
+    나머지는 끝까지 덮어쓴 뒤, 무엇이 안 됐는지 알려 준다.
+    """
     import shutil
 
     copied = 0
     launcher_changed = False
+    failed: list[str] = []
 
-    for item in source.rglob("*"):
+    for item in sorted(source.rglob("*")):
         if item.is_dir():
             continue
         relative = item.relative_to(source)
@@ -322,13 +418,17 @@ def _overlay(source: Path, root: Path) -> tuple[int, bool]:
             continue
 
         target = root / relative
-        if target.is_file() and target.read_bytes() == item.read_bytes():
+        try:
+            if target.is_file() and target.read_bytes() == item.read_bytes():
+                continue
+            target.parent.mkdir(parents=True, exist_ok=True)
+            shutil.copyfile(item, target)
+        except OSError as exc:
+            failed.append(f"{relative.as_posix()} ({exc.strerror or exc})")
             continue
-        target.parent.mkdir(parents=True, exist_ok=True)
-        shutil.copyfile(item, target)
         copied += 1
 
-    return copied, launcher_changed
+    return copied, launcher_changed, failed
 
 
 def _split_books(cfg: Config) -> int:

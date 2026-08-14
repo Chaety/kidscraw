@@ -546,3 +546,95 @@ def test_adopt_git_reports_a_failed_fetch(monkeypatch, tmp_path, capsys):
     monkeypatch.setattr("subprocess.run", fake_git)
     assert menu._adopt_git(root) == 1
     assert menu.ZIP_URL in capsys.readouterr().out
+
+
+# ----------------------------------------------------------------------
+# 업데이트 뒤에는 반드시 새로 실행해야 한다
+# ----------------------------------------------------------------------
+
+
+def test_menu_quits_after_a_successful_update(monkeypatch, cfg, recorded, capsys):
+    """같은 창에서 이어 쓰면 파이썬이 들고 있던 옛 코드가 새 코드와 섞인다.
+
+    (실제로 'cannot import name split_note' 오류로 나타났다.)
+    """
+    monkeypatch.setattr(menu, "_update", lambda cfg: 0)
+    feed(monkeypatch, ["9", "", "5", "", "0"])
+
+    assert menu.run_menu(cfg) == 0
+    assert recorded == [], "업데이트 뒤에 같은 창에서 다른 명령이 실행됐습니다"
+    assert "다시 실행" in capsys.readouterr().out
+
+
+def test_menu_keeps_going_when_the_update_failed(monkeypatch, cfg, recorded):
+    monkeypatch.setattr(menu, "_update", lambda cfg: 1)
+    feed(monkeypatch, ["9", "", "7", "", "0"])
+
+    menu.run_menu(cfg)
+    assert recorded == [["stats"]]
+
+
+def test_overlay_finishes_even_if_one_file_is_locked(monkeypatch, tmp_path):
+    """한 파일에서 막혔다고 멈추면 새 파일과 옛 파일이 섞인 채로 남는다."""
+    source = tmp_path / "new"
+    (source / "kidscraw").mkdir(parents=True)
+    for name in ("book.py", "cli.py", "pdf.py"):
+        (source / "kidscraw" / name).write_bytes(b"new " + name.encode())
+
+    root = tmp_path / "here"
+    (root / "kidscraw").mkdir(parents=True)
+    for name in ("book.py", "cli.py", "pdf.py"):
+        (root / "kidscraw" / name).write_bytes(b"old")
+
+    def copy(src, dst):
+        if str(src).endswith("cli.py"):
+            raise PermissionError(5, "액세스가 거부되었습니다")
+        Path(dst).write_bytes(Path(src).read_bytes())
+
+    monkeypatch.setattr("shutil.copyfile", copy)
+
+    copied, _, failed = menu._overlay(source, root)
+
+    assert copied == 2
+    assert failed and "cli.py" in failed[0]
+    # 막힌 파일 뒤에 오는 것들도 끝까지 덮어써야 한다
+    assert (root / "kidscraw" / "pdf.py").read_bytes() == b"new pdf.py"
+
+
+def test_zip_update_reports_files_it_could_not_replace(monkeypatch, tmp_path, capsys):
+    monkeypatch.setattr(
+        menu, "_overlay", lambda s, r: (3, False, ["kidscraw/book.py (사용 중)"])
+    )
+    payload = make_zip({"kidscraw/__init__.py": b"x"})
+
+    class Response:
+        def __init__(self, data): self.data = data
+        def read(self): return self.data
+        def __enter__(self): return self
+        def __exit__(self, *a): return False
+
+    monkeypatch.setattr("urllib.request.urlopen", lambda *a, **k: Response(payload))
+
+    assert menu._update_from_zip(tmp_path) == 1
+    out = capsys.readouterr().out
+    assert "덮어쓰지 못했습니다" in out
+
+
+def test_verify_install_reports_the_import_error(monkeypatch, tmp_path):
+    class Broken:
+        returncode = 1
+        stdout = ""
+        stderr = "Traceback ...\nImportError: cannot import name 'split_note'\n"
+
+    monkeypatch.setattr("subprocess.run", lambda *a, **k: Broken())
+    assert "split_note" in menu._verify_install(tmp_path)
+
+
+def test_verify_install_is_quiet_when_everything_imports(monkeypatch, tmp_path):
+    class Fine:
+        returncode = 0
+        stdout = ""
+        stderr = ""
+
+    monkeypatch.setattr("subprocess.run", lambda *a, **k: Fine())
+    assert menu._verify_install(tmp_path) == ""
