@@ -325,6 +325,13 @@ def cmd_doctor(args: argparse.Namespace, cfg: Config) -> int:
     return 1 if diag.problems else 0
 
 
+def cmd_menu(args: argparse.Namespace, cfg: Config) -> int:
+    """번호를 골라 쓰는 대화형 메뉴 (윈도우 실행기가 이걸 띄운다)."""
+    from kidscraw.menu import run_menu
+
+    return run_menu(cfg)
+
+
 def cmd_reparse(args: argparse.Namespace, cfg: Config) -> int:
     """저장된 원본 JSON으로 본문/첨부를 다시 파싱한다 (재크롤링 없이)."""
     from kidscraw.models import normalize_entry
@@ -438,6 +445,9 @@ def build_parser() -> argparse.ArgumentParser:
     )
     p.add_argument("--out", help="진단 결과를 파일로 저장")
     p.set_defaults(func=cmd_doctor)
+
+    p = sub.add_parser("menu", help="번호를 골라 쓰는 대화형 메뉴")
+    p.set_defaults(func=cmd_menu)
 
     p = sub.add_parser("reparse", help="저장된 원본 JSON으로 다시 파싱")
     p.set_defaults(func=cmd_reparse)

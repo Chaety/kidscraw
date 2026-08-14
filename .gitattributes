@@ -1,0 +1,12 @@
+# 윈도우 배치 파일은 반드시 CRLF 로 체크아웃되어야 한다.
+# LF 로 내려가면 goto 와 괄호 블록이 오작동한다.
+*.bat text eol=crlf
+*.cmd text eol=crlf
+*.ps1 text eol=crlf
+
+# 나머지는 LF 로 통일
+*.py text eol=lf
+*.md text eol=lf
+*.toml text eol=lf
+*.css text eol=lf
+*.js text eol=lf
