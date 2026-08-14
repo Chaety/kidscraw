@@ -12,7 +12,8 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Callable
 
-from kidscraw.book import KIND_LABEL, date_label
+from kidscraw.book import KIND_LABEL, assign_to_slots, date_label
+from kidscraw.layouts import COLUMNS, ROWS, Template, distribute, plan_entry
 from kidscraw.models import clean_text, report_details
 from kidscraw.storage import Storage
 
@@ -200,7 +201,9 @@ def build_pdf(
         ) from exc
 
     regular, bold = register_fonts(font_path)
-    size = {"A4": A4, "LETTER": LETTER}.get(page_size.upper(), A4)
+    base = {"A4": A4, "LETTER": LETTER}.get(page_size.upper(), A4)
+    # 포토북은 가로로 편다. 사진이 크게 앉고 펼쳤을 때 보기 좋다.
+    size = (max(base), min(base))
     page_w, page_h = size
 
     out_path = Path(out_path)
@@ -225,24 +228,28 @@ def build_pdf(
 
     result = PdfResult(output=out_path)
 
-    margin = 16 * mm
+    margin = 13 * mm
     content_w = page_w - margin * 2
-    ink = colors.HexColor("#2f2a24")
-    soft = colors.HexColor("#6d6459")
-    accent = colors.HexColor("#b3714a")
-    rule = colors.HexColor("#e6d3c3")
-    paper = colors.HexColor("#fbf7ef")
 
+    # 레퍼런스 포토북과 같은 슬레이트 바탕. 사진이 밝게 떠 보인다.
+    paper = colors.HexColor("#5c6478")
+    chapter_bg = colors.HexColor("#666e83")
+    cover_bg = colors.HexColor("#6f5348")
+    ink = colors.HexColor("#fdfaf6")
+    soft = colors.HexColor("#d9d3cb")
+    rose = colors.HexColor("#c9a49c")
+    cream = colors.HexColor("#f3ece4")
+    accent = rose
+    rule = colors.HexColor("#8d94a6")
+
+    title_style = ParagraphStyle(
+        "note-title", fontName=bold, fontSize=15, leading=21, textColor=ink, spaceAfter=5
+    )
     body_style = ParagraphStyle(
-        "body",
-        fontName=regular,
-        fontSize=10.5,
-        leading=18,
-        textColor=ink,
-        spaceAfter=4,
+        "body", fontName=regular, fontSize=9, leading=15, textColor=ink, spaceAfter=3
     )
     detail_style = ParagraphStyle(
-        "detail", fontName=regular, fontSize=8.5, leading=13, textColor=soft
+        "detail", fontName=regular, fontSize=7.5, leading=12, textColor=soft
     )
 
     canvas = pdfcanvas.Canvas(str(out_path), pagesize=size)
@@ -274,31 +281,38 @@ def build_pdf(
         paint_background()
 
     # ---- 표지 -------------------------------------------------------
-    paint_background()
+    canvas.setFillColor(cover_bg)
+    canvas.rect(0, 0, page_w, page_h, stroke=0, fill=1)
     result.pages += 1
-    canvas.setFillColor(colors.HexColor("#7a4a30"))
-    canvas.rect(0, page_h * 0.30, page_w, page_h * 0.40, stroke=0, fill=1)
-    canvas.setFillColor(colors.HexColor("#fdf6ec"))
-    canvas.setFont(bold, 26)
-    canvas.drawCentredString(page_w / 2, page_h * 0.56, book_title)
-    canvas.setStrokeColor(colors.HexColor("#fdf6ec"))
-    canvas.setLineWidth(0.6)
-    canvas.line(page_w / 2 - 26, page_h * 0.525, page_w / 2 + 26, page_h * 0.525)
+    inset = page_w * 0.13
+    canvas.setStrokeColor(colors.Color(1, 1, 1, alpha=0.42))
+    canvas.setLineWidth(0.8)
+    canvas.rect(inset, page_h * 0.2, page_w - inset * 2, page_h * 0.6, stroke=1, fill=0)
+    canvas.setFillColor(cream)
+    canvas.setFont(bold, 34)
+    canvas.drawCentredString(page_w / 2, page_h * 0.55, book_title)
+    canvas.setStrokeColor(rose)
+    canvas.setLineWidth(1.4)
+    canvas.line(page_w / 2 - 30, page_h * 0.50, page_w / 2 + 30, page_h * 0.50)
     canvas.setFont(regular, 10.5)
-    span = f"{rows[0]['date']} — {rows[-1]['date']}  ·  {len(rows)}편"
-    canvas.drawCentredString(page_w / 2, page_h * 0.485, span)
+    span = f"{rows[0]['date']}  —  {rows[-1]['date']}   ·   {len(rows)}편"
+    canvas.drawCentredString(page_w / 2, page_h * 0.44, span)
     if subject and subject.center_name:
-        canvas.drawCentredString(page_w / 2, page_h * 0.455, subject.center_name)
+        canvas.drawCentredString(page_w / 2, page_h * 0.40, subject.center_name)
 
     current_year = ""
 
     for position, row in enumerate(rows, start=1):
         images = [
-            store.media_dir / item["path"]
+            {
+                "path": store.media_dir / item["path"],
+                "w": item["width"],
+                "h": item["height"],
+            }
             for item in store.get_media(row["uid"])
             if item["media_type"] == "image" and item["status"] == "done" and item["path"]
         ]
-        images = [p for p in images if p.is_file()]
+        images = [im for im in images if im["path"].is_file()]
         text = clean_text(row["content"] or "")
         if not images and not text and not row["title"]:
             continue
@@ -310,93 +324,234 @@ def build_pdf(
         if year and year != current_year:
             current_year = year
             new_page(number=False)
-            canvas.setFillColor(accent)
-            canvas.setFont(bold, 40)
-            canvas.drawCentredString(page_w / 2, page_h / 2, f"{year}년")
-            canvas.setFillColor(ink)
-
-        new_page()
-
-        # ---- 머리말 -------------------------------------------------
-        y = page_h - margin
-        canvas.setFillColor(ink)
-        canvas.setFont(bold, 13)
-        canvas.drawString(margin, y - 13, date_label(row["date"]))
-        canvas.setFont(regular, 8.5)
-        canvas.setFillColor(accent)
-        canvas.drawRightString(
-            page_w - margin, y - 12, KIND_LABEL.get(row["kind"], row["kind"])
-        )
-        canvas.setFillColor(soft)
-        meta = " · ".join(filter(None, [row["class_name"], row["author"]]))
-        if meta:
-            canvas.drawString(margin, y - 27, meta)
-        canvas.setStrokeColor(rule)
-        canvas.setLineWidth(0.7)
-        canvas.line(margin, y - 34, page_w - margin, y - 34)
-        cursor = y - 46
-
-        # ---- 사진 ---------------------------------------------------
-        chunks = [
-            images[i : i + photos_per_page]
-            for i in range(0, len(images), photos_per_page)
-        ]
-        first_chunk = chunks[0] if chunks else []
-        if first_chunk:
-            block_h = min(page_h * 0.52, content_w * 0.95)
-            _draw_photo_grid(
-                canvas, first_chunk, margin, cursor - block_h, content_w, block_h
-            )
-            cursor -= block_h + 12
-
-        # ---- 본문 ---------------------------------------------------
-        story: list[Any] = []
-        if row["title"]:
-            story.append(
-                Paragraph(
-                    _xml(row["title"]),
-                    ParagraphStyle(
-                        "title", parent=body_style, fontName=bold, fontSize=13, leading=20
-                    ),
-                )
-            )
-        if text:
-            story.append(Paragraph(_xml(text).replace("\n", "<br/>"), body_style))
+            canvas.setFillColor(chapter_bg)
+            canvas.rect(0, 0, page_w, page_h, stroke=0, fill=1)
+            canvas.setFillColor(cream)
+            canvas.setFont(bold, 64)
+            canvas.drawCentredString(page_w / 2, page_h / 2 - 10, f"{year}년")
+            canvas.setStrokeColor(rose)
+            canvas.setLineWidth(2)
+            canvas.line(page_w / 2 - 45, page_h / 2 - 34, page_w / 2 + 45, page_h / 2 - 34)
 
         details = report_details(_raw(row)) if row["kind"] == "reports" else {}
-        if details:
-            joined = "   ".join(f"<b>{_xml(k)}</b> {_xml(v)}" for k, v in details.items())
-            story.append(Paragraph(joined, detail_style))
+        seed = abs(hash(row["uid"])) % 7
+        templates = plan_entry(len(images), seed=seed)
 
-        bottom = margin + 14
-        _flow(
-            canvas,
-            story,
-            x=margin,
-            width=content_w,
-            top=cursor,
-            bottom=bottom,
-            page_top=page_h - margin,
-            new_page=new_page,
-        )
-
-        # ---- 남은 사진 ----------------------------------------------
-        for chunk in chunks[1:]:
+        for part, (template, start_index, take) in enumerate(
+            distribute(len(images), templates)
+        ):
             new_page()
-            canvas.setFillColor(soft)
-            canvas.setFont(regular, 8.5)
-            canvas.drawString(margin, page_h - margin - 10, date_label(row["date"]))
-            block_h = page_h - margin * 2 - 30
-            _draw_photo_grid(
-                canvas, chunk, margin, margin + 14, content_w, block_h
-            )
+            _draw_head(canvas, row, page_w, page_h, margin, bold, regular, ink, rose, soft)
 
-        if position % 25 == 0:
-            report(f"  · {position}/{len(rows)}편 조판")
+            board_top = page_h - margin - 34
+            board_bottom = margin + 12
+            board = (margin, board_bottom, content_w, board_top - board_bottom)
+
+            chunk = images[start_index : start_index + take]
+            tiles = assign_to_slots(template, chunk)
+
+            for tile in tiles:
+                _draw_tile(canvas, template, tile["slot"], tile["image"], board)
+
+            if template.text and part == 0:
+                leftover = _draw_note(
+                    canvas,
+                    template,
+                    board,
+                    title=row["title"] or "",
+                    text=text,
+                    details=details,
+                    styles=(title_style, body_style, detail_style),
+                )
+                # 글이 길어 못 담았으면 다음 쪽에 이어 적는다 (잘리면 안 된다)
+                while leftover:
+                    new_page()
+                    _draw_head(
+                        canvas, row, page_w, page_h, margin, bold, regular, ink, rose, soft
+                    )
+                    before = len(leftover)
+                    leftover = _flow_into(canvas, leftover, board)
+                    if len(leftover) == before and leftover:
+                        break
 
     stamp_page_number()
     canvas.save()
     return result
+
+
+def _draw_head(canvas, row, page_w, page_h, margin, bold, regular, ink, rose, soft) -> None:
+    """쪽 머리말: 날짜, 종류, 반."""
+    top = page_h - margin
+    canvas.setFillColor(ink)
+    canvas.setFont(bold, 16)
+    canvas.drawString(margin, top - 15, date_label(row["date"]))
+
+    label = KIND_LABEL.get(row["kind"], row["kind"])
+    canvas.setFont(regular, 8)
+    width = canvas.stringWidth(label, regular, 8)
+    chip_x = margin + canvas.stringWidth(date_label(row["date"]), bold, 16) + 8
+    canvas.setFillColor(rose)
+    canvas.roundRect(chip_x, top - 16, width + 12, 13, 6, stroke=0, fill=1)
+    canvas.setFillColor(colors_of(canvas, "#5c6478"))
+    canvas.drawString(chip_x + 6, top - 12.5, label)
+
+    meta = " · ".join(filter(None, [row["class_name"], row["author"]]))
+    if meta:
+        canvas.setFillColor(soft)
+        canvas.setFont(regular, 8)
+        canvas.drawRightString(page_w - margin, top - 12.5, meta)
+
+    canvas.setStrokeColor(colors_of(canvas, "#8d94a6"))
+    canvas.setLineWidth(0.6)
+    canvas.line(margin, top - 25, page_w - margin, top - 25)
+    canvas.setFillColor(ink)
+
+
+def colors_of(canvas, hexcode: str):
+    from reportlab.lib import colors
+
+    return colors.HexColor(hexcode)
+
+
+def _tile_box(
+    template: Template, slot: str, board: tuple[float, float, float, float], gap: float = 6.0
+) -> tuple[float, float, float, float]:
+    """템플릿 칸이 쪽 위에서 차지하는 실제 사각형."""
+    x, y, width, height = board
+    left, top, colspan, rowspan = template.rect(slot)
+
+    cell_w = (width - gap * (COLUMNS - 1)) / COLUMNS
+    cell_h = (height - gap * (ROWS - 1)) / ROWS
+
+    tile_x = x + left * (cell_w + gap)
+    tile_w = colspan * cell_w + (colspan - 1) * gap
+    tile_h = rowspan * cell_h + (rowspan - 1) * gap
+    # PDF 는 아래가 원점이라 위에서부터 센 top 을 뒤집는다
+    tile_y = y + height - top * (cell_h + gap) - tile_h
+    return tile_x, tile_y, tile_w, tile_h
+
+
+def _draw_tile(canvas, template: Template, slot: str, image: dict, board) -> None:
+    """사진 한 장을 칸에 꽉 차게 그린다 (넘치는 부분은 잘라냄)."""
+    x, y, width, height = _tile_box(template, slot, board)
+    if width <= 1 or height <= 1:
+        return
+    try:
+        drawable = _upright(image["path"])
+    except Exception:
+        return
+
+    # 칸을 꽉 채우고 넘치는 부분은 잘라낸다 (웹 뷰어의 object-fit: cover 와 같게).
+    ratio = _drawable_ratio(drawable, image)
+    if ratio >= width / height:
+        draw_h = height
+        draw_w = height * ratio
+    else:
+        draw_w = width
+        draw_h = width / ratio
+
+    # 얼굴이 위쪽에 오는 사진이 많아 조금 위를 기준으로 맞춘다
+    offset_x = x - (draw_w - width) / 2
+    offset_y = y - (draw_h - height) * 0.62
+
+    canvas.saveState()
+    path = canvas.beginPath()
+    path.rect(x, y, width, height)
+    canvas.clipPath(path, stroke=0, fill=0)
+    try:
+        canvas.drawImage(
+            drawable, offset_x, offset_y, width=draw_w, height=draw_h,
+            preserveAspectRatio=False, mask="auto",
+        )
+    except Exception:
+        pass
+    canvas.restoreState()
+
+
+def _drawable_ratio(drawable: Any, image: dict) -> float:
+    """그릴 이미지의 가로/세로 비율."""
+    getter = getattr(drawable, "getSize", None)
+    if getter is not None:
+        try:
+            width, height = getter()
+            if height:
+                return width / height
+        except Exception:
+            pass
+    width, height = image.get("w"), image.get("h")
+    if isinstance(width, int) and isinstance(height, int) and height:
+        return width / height
+    try:
+        from PIL import Image as PILImage
+
+        with PILImage.open(image["path"]) as img:
+            from kidscraw.storage import exif_rotates_quarter_turn
+
+            size = img.size[::-1] if exif_rotates_quarter_turn(img) else img.size
+            return size[0] / size[1] if size[1] else 1.4
+    except Exception:
+        return 1.4
+
+
+def _note_story(title: str, text: str, details: dict, styles) -> list:
+    from reportlab.platypus import Paragraph
+
+    title_style, body_style, detail_style = styles
+    story = []
+    if title:
+        story.append(Paragraph(_xml(title), title_style))
+    if text:
+        story.append(Paragraph(_xml(text).replace("\n", "<br/>"), body_style))
+    if details:
+        joined = "   ".join(f"<b>{_xml(k)}</b> {_xml(v)}" for k, v in details.items())
+        story.append(Paragraph(joined, detail_style))
+    return story
+
+
+def _draw_note(canvas, template: Template, board, *, title, text, details, styles) -> list:
+    """선생님 글을 T 칸에 흘려 넣고, **못 담은 나머지를 돌려준다.**
+
+    인쇄본에서 글이 잘려 사라지면 안 되므로, 남은 부분은 부르는 쪽에서
+    다음 쪽에 이어 그린다.
+    """
+    try:
+        box = _tile_box(template, "T", board)
+    except KeyError:
+        return []
+    return _flow_into(canvas, _note_story(title, text, details, styles), box)
+
+
+def _flow_into(canvas, story: list, box: tuple[float, float, float, float]) -> list:
+    """상자에 넣을 수 있는 만큼 그리고 남은 것을 돌려준다."""
+    x, y, width, height = box
+    if width <= 8 or height <= 8:
+        return list(story)
+
+    remaining = list(story)
+    cursor = y + height
+
+    while remaining:
+        available = cursor - y
+        if available <= 12:
+            break
+        flowable = remaining[0]
+        _, drawn = flowable.wrapOn(canvas, width, available)
+        if drawn <= available:
+            remaining.pop(0)
+            flowable.drawOn(canvas, x, cursor - drawn)
+            cursor -= drawn + getattr(flowable, "spaceAfter", 0)
+            continue
+
+        parts = flowable.split(width, available)
+        if not parts:
+            break
+        head, *tail = parts
+        _, head_height = head.wrapOn(canvas, width, available)
+        head.drawOn(canvas, x, cursor - head_height)
+        remaining[0:1] = tail
+        break
+
+    return remaining
 
 
 def _flow(

@@ -18,6 +18,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
+from kidscraw.layouts import COLUMNS, ROWS, Template, distribute, plan_entry
 from kidscraw.models import clean_text, report_details
 from kidscraw.storage import Storage
 
@@ -103,12 +104,8 @@ def build_book(
         year = (row["date"] or "")[:4]
         if year and year != current_year:
             current_year = year
-            _pad_to_left_page(pages)
             pages.append({"type": "chapter", "year": year, "title": f"{year}년"})
-            # 속표지 다음 쪽은 비워서 다음 항목이 왼쪽에서 시작하게 한다
-            pages.append({"type": "blank"})
 
-        _pad_to_left_page(pages)
         start_index = len(pages)
         pages.extend(entry_pages)
 
@@ -197,82 +194,82 @@ def _entry_pages(
         "className": row["class_name"] or "",
     }
 
-    chunks = chunk_photos(images, photos_per_page)
+    # 레퍼런스 포토북처럼 '쪽마다 구성이 바뀌는' 모자이크로 짠다.
+    # 글은 별도 쪽이 아니라 타일 하나로 들어가므로 빈 쪽이 생기지 않는다.
+    seed = abs(hash(row["uid"])) % 7
+    templates = plan_entry(len(images), seed=seed)
 
-    def photo_page(chunk: list[dict[str, Any]], position: int) -> dict[str, Any]:
-        return {
-            "type": "photo",
+    pages: list[dict[str, Any]] = []
+    for position, (template, start, take) in enumerate(distribute(len(images), templates)):
+        tiles = assign_to_slots(template, images[start : start + take])
+        page: dict[str, Any] = {
+            "type": "spread",
             **header,
-            "images": chunk,
+            "template": template.name,
+            "areas": template.css(),
+            "tiles": tiles,
             "part": position + 1,
-            "parts": len(chunks),
+            "parts": len(templates),
         }
+        if template.text and position == 0:
+            page["text"] = text
+            page["details"] = details
+            page["search"] = f"{row['title']} {text} {row['author']}".lower()
+        pages.append(page)
 
-    text_page = {
-        "type": "text",
-        **header,
-        "text": text,
-        "details": details,
-        "search": f"{row['title']} {text} {row['author']}".lower(),
-    }
-
-    # 첫 펼침면은 항상 '왼쪽 사진 + 오른쪽 글'. 남은 사진은 그 뒤로 이어 붙인다.
-    # 사진이 없으면 왼쪽에 여백 쪽을 둬서 펼침면 균형을 맞춘다.
-    first = photo_page(chunks[0], 0) if chunks else {"type": "quiet", **header}
-    pages: list[dict[str, Any]] = [first, text_page]
-    pages.extend(photo_page(chunk, index + 1) for index, chunk in enumerate(chunks[1:]))
     return pages
 
 
-MAX_PHOTOS_PER_PAGE = 6
+PAGE_ASPECT = 4 / 3        # 레퍼런스 포토북과 같은 가로 단면
 
 
-def chunk_photos(
-    images: list[dict[str, Any]], preferred: int
-) -> list[list[dict[str, Any]]]:
-    """사진을 쪽 단위로 나눈다. **빈 쪽이 생기지 않는 나누기**를 고른다.
+def assign_to_slots(
+    template: Template, images: list[dict[str, Any]]
+) -> list[dict[str, Any]]:
+    """사진을 '비율이 가장 비슷한 칸'에 넣는다.
 
-    한 항목은 '사진 쪽들 + 글 쪽 1장'으로 이뤄진다. 항목의 총 쪽수가 홀수면
-    다음 항목을 왼쪽에서 시작시키기 위해 빈 쪽을 끼워야 한다. 그러니 사진
-    쪽수를 홀수로 맞추면(홀수 + 글 1장 = 짝수) 빈 쪽이 아예 안 생긴다.
-
-    예) 사진 13장, 선호 4장 → 4장씩이면 4쪽(짝수)이라 빈 쪽이 생긴다.
-        5장씩 3쪽(홀수)으로 나누면 빈 쪽 없이 딱 떨어진다.
+    세로 사진을 가로로 긴 칸에 넣으면 위아래가 크게 잘린다. 칸마다 비율을
+    미리 재 두고, 세로 사진은 세로로 긴 칸에 가도록 짝을 지어 준다.
     """
-    count = len(images)
-    if count == 0:
+    slots = list(template.slots)[: len(images)]
+    if not slots:
         return []
 
-    best: tuple[tuple[int, int], int] | None = None
-    for per in range(1, MAX_PHOTOS_PER_PAGE + 1):
-        pages = -(-count // per)  # 올림 나눗셈
-        if pages % 2 == 0:
-            continue
-        # 선호 장수에 가깝고, 쪽수가 적은 쪽을 고른다
-        score = (abs(per - preferred), pages)
-        if best is None or score < best[0]:
-            best = (score, per)
+    slot_shapes = []
+    for slot in slots:
+        _, _, colspan, rowspan = template.rect(slot)
+        width = colspan / COLUMNS * PAGE_ASPECT
+        height = rowspan / ROWS
+        slot_shapes.append((slot, width / height if height else 1.0))
 
-    per = best[1] if best else preferred
-    return [images[i : i + per] for i in range(0, count, per)]
+    remaining = list(enumerate(images))
+    tiles: list[dict[str, Any]] = []
+
+    # 칸을 세로로 긴 것부터 채우면서, 남은 사진 중 가장 어울리는 것을 고른다
+    for slot, slot_ratio in sorted(slot_shapes, key=lambda s: s[1]):
+        if not remaining:
+            break
+        best = min(
+            remaining,
+            key=lambda pair: abs(_ratio_of(pair[1]) - slot_ratio),
+        )
+        remaining.remove(best)
+        tiles.append({"slot": slot, "image": best[1], "order": best[0]})
+
+    tiles.sort(key=lambda tile: tile["order"])
+    return [{"slot": t["slot"], "image": t["image"]} for t in tiles]
 
 
-def _pad_to_left_page(pages: list[dict[str, Any]]) -> None:
-    """다음 쪽이 펼침면의 왼쪽(홀수 인덱스)이 되도록 빈 쪽을 채운다."""
-    if len(pages) % 2 == 0:
-        pages.append({"type": "blank"})
+def _ratio_of(image: dict[str, Any]) -> float:
+    width, height = image.get("w"), image.get("h")
+    if isinstance(width, int) and isinstance(height, int) and height:
+        return width / height
+    return 1.4      # 모르면 흔한 가로 사진으로 본다
 
 
 def _spreads(page_count: int) -> list[list[int]]:
-    """표지는 한 장, 그 뒤로는 두 장씩 묶는다."""
-    if page_count == 0:
-        return []
-    spreads: list[list[int]] = [[0]]
-    index = 1
-    while index < page_count:
-        spreads.append([i for i in (index, index + 1) if i < page_count])
-        index += 2
-    return spreads
+    """가로 단면 책이라 한 번에 한 쪽씩 본다."""
+    return [[i] for i in range(page_count)]
 
 
 # ----------------------------------------------------------------------

@@ -53,11 +53,15 @@ def test_build_pdf_without_data(tmp_path: Path):
 
 
 @korean_font
-def test_long_text_flows_to_next_page(populated_store: Storage, tmp_path: Path):
+def test_long_note_is_never_cut_off(populated_store: Storage, tmp_path: Path):
+    """인쇄본에서 선생님 글이 잘려 사라지면 안 된다. 넘치면 다음 쪽으로."""
+    short = build_pdf(populated_store, tmp_path / "short.pdf", report=lambda _: None)
+
     populated_store.conn.execute(
         "UPDATE entries SET content = ? WHERE uid = 'reports:1000'",
-        ("오늘의 이야기입니다.\n" * 400,),
+        ("오늘의 이야기입니다. " * 900,),
     )
     populated_store.conn.commit()
-    result = build_pdf(populated_store, tmp_path / "long.pdf", report=lambda _: None)
-    assert result.pages > 10
+    long_book = build_pdf(populated_store, tmp_path / "long.pdf", report=lambda _: None)
+
+    assert long_book.pages > short.pages, "긴 글이 이어지는 쪽 없이 잘렸습니다"
