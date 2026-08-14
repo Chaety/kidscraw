@@ -42,6 +42,7 @@ def build_items() -> list[Item]:
         Item("6", "PDF 만들기", "", argv=["pdf", "--out", "우리아이_알림장.pdf"]),
         Item("7", "지금까지 모은 현황", "", argv=["stats"]),
         Item("8", "설정 파일 열기", "아이디 등을 고칠 때", action=_open_config),
+        Item("9", "최신 버전으로 업데이트", "고쳐진 게 있을 때", action=_update),
         Item("0", "끝내기", ""),
     ]
 
@@ -118,6 +119,46 @@ def _login(cfg: Config) -> int:
     if "=" not in value:
         value = f"sessionid={value}"
     return _run(["login", "--cookie", value])
+
+
+ZIP_URL = (
+    "https://github.com/Chaety/kidscraw/archive/refs/heads/"
+    "claude/kiznote-album-book-app-xiyr95.zip"
+)
+
+
+def project_root() -> Path:
+    return Path(__file__).resolve().parent.parent
+
+
+def _update(cfg: Config) -> int:
+    """git 으로 받았으면 당겨오고, ZIP 으로 받았으면 다시 받는 법을 알려 준다."""
+    import shutil
+    import subprocess
+
+    root = project_root()
+
+    if not (root / ".git").is_dir() or shutil.which("git") is None:
+        print("  ZIP 으로 받으신 것 같습니다. 새 ZIP 을 받아 덮어써 주세요.")
+        print()
+        print(f"  {ZIP_URL}")
+        print()
+        print("  data 폴더는 지우지 마세요. 지금까지 모은 것이 들어 있습니다.")
+        return 1
+
+    print(f"  {root} 를 최신으로 맞추는 중...")
+    pull = subprocess.run(["git", "pull"], cwd=root)
+    if pull.returncode != 0:
+        print("  업데이트에 실패했습니다. 위 메시지를 확인해 주세요.")
+        return 1
+
+    subprocess.run(
+        [sys.executable, "-m", "pip", "install", "-e", ".[pdf]", "--quiet"],
+        cwd=root,
+    )
+    print()
+    print("  업데이트했습니다. 바뀐 내용을 적용하려면 이 창을 닫고 다시 실행해 주세요.")
+    return 0
 
 
 def _open_config(cfg: Config) -> int:

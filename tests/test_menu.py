@@ -159,3 +159,61 @@ def test_launcher_calls_the_menu():
     assert "-m kidscraw menu" in text
     # 가상환경을 활성화하지 않고 직접 실행해야 PowerShell 실행 정책을 피한다
     assert "activate" not in text.lower()
+
+
+# ----------------------------------------------------------------------
+# 업데이트
+# ----------------------------------------------------------------------
+
+
+def test_update_is_on_the_menu():
+    """한 번 빠뜨린 적이 있어 고정해 둔다."""
+    labels = {item.key: item.label for item in menu.build_items()}
+    assert "9" in labels
+    assert "업데이트" in labels["9"]
+
+
+def test_update_pulls_when_it_is_a_git_checkout(monkeypatch, cfg, tmp_path, capsys):
+    root = tmp_path / "repo"
+    (root / ".git").mkdir(parents=True)
+    monkeypatch.setattr(menu, "project_root", lambda: root)
+    monkeypatch.setattr("shutil.which", lambda name: "/usr/bin/git")
+
+    ran: list[list[str]] = []
+
+    class Done:
+        returncode = 0
+
+    monkeypatch.setattr("subprocess.run", lambda cmd, **kw: ran.append(cmd) or Done())
+
+    assert menu._update(cfg) == 0
+    assert ran[0] == ["git", "pull"]
+    assert "install" in ran[1]
+    assert "다시 실행" in capsys.readouterr().out
+
+
+def test_update_tells_zip_users_where_to_download(monkeypatch, cfg, tmp_path, capsys):
+    root = tmp_path / "zipcopy"          # .git 없음
+    root.mkdir()
+    monkeypatch.setattr(menu, "project_root", lambda: root)
+
+    assert menu._update(cfg) == 1
+    out = capsys.readouterr().out
+    assert "ZIP" in out
+    assert menu.ZIP_URL in out
+    assert "data 폴더는 지우지 마세요" in out
+
+
+def test_update_reports_a_failed_pull(monkeypatch, cfg, tmp_path, capsys):
+    root = tmp_path / "repo"
+    (root / ".git").mkdir(parents=True)
+    monkeypatch.setattr(menu, "project_root", lambda: root)
+    monkeypatch.setattr("shutil.which", lambda name: "/usr/bin/git")
+
+    class Failed:
+        returncode = 1
+
+    monkeypatch.setattr("subprocess.run", lambda cmd, **kw: Failed())
+
+    assert menu._update(cfg) == 1
+    assert "실패" in capsys.readouterr().out
