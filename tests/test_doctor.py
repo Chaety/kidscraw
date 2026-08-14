@@ -209,3 +209,41 @@ def test_doctor_continues_when_only_html_fallback_works():
     assert "reports 목록" in report          # 진단이 멈추지 않았다
     assert any("ME_URL_CANDIDATES" in hint for hint in diag.hints)
     assert diag.problems == []
+
+
+def test_missing_list_endpoint_shows_every_url_it_tried():
+    class NoList(FakeServer):
+        def resolve_kind_url(self, child_id, kind):
+            raise KidsnoteError(
+                f"{kind} 목록 주소를 찾지 못했습니다.\n"
+                f"  - /api/v1_2/children/{{child}}/{kind}/: 404\n"
+                f"  - /api/web/children/{{child}}/{kind}/: 404"
+            )
+
+        def iter_entries(self, child_id, kind="reports", *, page_size=30, max_pages=None):
+            raise KidsnoteError("목록 주소를 찾지 못했습니다")
+
+    diag = run_doctor(NoList({}), kinds=["reports"], samples=1)
+    report = format_report(diag)
+
+    # 시도한 주소가 한 줄로 뭉개지지 않고 각각 보여야 한다
+    assert "시도: /api/v1_2/children/{child}/reports/: 404" in report
+    assert "시도: /api/web/children/{child}/reports/: 404" in report
+    assert any("KIND_PATH_CANDIDATES" in hint for hint in diag.hints)
+
+
+def test_resolved_list_url_is_reported():
+    class WithUrl(FakeServer):
+        def resolve_kind_url(self, child_id, kind):
+            return f"https://www.kidsnote.com/api/v1_2/children/{child_id}/{kind}/"
+
+    diag = run_doctor(WithUrl({"reports": [healthy_report()]}), kinds=["reports"], samples=1)
+    assert "목록 주소: /api/v1_2/children/777/reports/" in diag.text()
+
+
+def test_child_without_name_is_not_shown_as_a_fake_name():
+    server = FakeServer({}, me={"children": [{"id": 777}]})
+    report = format_report(run_doctor(server, samples=1))
+
+    assert "이름=(못 찾음)" in report
+    assert "이○○○" not in report      # '이름없음' 자리표시자가 이름처럼 보이면 안 된다

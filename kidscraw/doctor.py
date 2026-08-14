@@ -120,6 +120,8 @@ def _looks_like_date(value: str) -> bool:
 def redact_name(value: str) -> str:
     if not value:
         return "(없음)"
+    if value == "이름없음":  # normalize_child 가 못 찾았을 때 넣는 자리표시자
+        return "(못 찾음)"
     return value[0] + "○" * max(1, len(value) - 1)
 
 
@@ -230,11 +232,15 @@ def run_doctor(
                 diag.good(f"목록 주소: {_path(resolver(child_id, kind))}")
             except KidsnoteError as exc:
                 diag.fail(
-                    f"{kind} 목록 주소를 찾지 못했습니다: {_short(exc, 300)}",
+                    f"{kind} 목록 주소를 찾지 못했습니다",
                     "브라우저에서 알림장 화면을 열고 개발자도구 Network → Fetch/XHR 의 "
                     "/api/ 주소를 확인해 kidscraw/client.py 의 KIND_PATH_CANDIDATES 에 "
                     "추가해 주세요.",
                 )
+                # 시도한 주소들은 여러 줄 그대로 보여 준다 (한 줄로 뭉개면 못 읽는다)
+                for line in str(exc).splitlines()[1:]:
+                    if line.strip():
+                        diag.say(f"      시도: {line.strip().lstrip('- ')}")
                 continue
 
         try:
