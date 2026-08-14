@@ -37,6 +37,17 @@ ROLE_POST_URL = f"{BASE_URL}/accounts/role/name/"
 # 아이디를 담는 필드 이름 후보. 서버가 400으로 알려주면 그 이름을 우선 쓴다.
 USERNAME_FIELDS = ("username", "user_id", "login_id", "email", "phone")
 
+# 로그인 본문에 더 필요할 수 있는 부수 필드. 서버가 "필수"라고 하면 채워 넣는다.
+# (웹 클라이언트가 device=w, country=KR 같은 값을 함께 보내는 것을 관찰)
+LOGIN_EXTRA_DEFAULTS = {
+    "device": "w",
+    "platform": "web",
+    "country": "KR",
+    "keep_login": False,
+    "remember": False,
+    "auto_login": False,
+}
+
 # 아이 목록/내 정보를 주는 엔드포인트 후보. 위에서부터 시도한다.
 # 로그인이 /api/web/ 아래 있으므로 web 계열을 먼저 본다.
 ME_URL_CANDIDATES = (
@@ -205,6 +216,7 @@ class KidsnoteClient:
         }
         tried: list[str] = []
         candidates = list(USERNAME_FIELDS)
+        extras: dict[str, Any] = {}  # 서버가 필수라고 한 부수 필드
 
         while candidates:
             field = candidates.pop(0)
@@ -212,12 +224,8 @@ class KidsnoteClient:
                 continue
             tried.append(field)
 
-            resp = self._request(
-                "POST",
-                LOGIN_API_URL,
-                json={field: username, "password": password},
-                headers=headers,
-            )
+            body = {field: username, "password": password, **extras}
+            resp = self._request("POST", LOGIN_API_URL, json=body, headers=headers)
 
             if resp.status_code == 200:
                 if not self._session_cookie():
@@ -236,11 +244,24 @@ class KidsnoteClient:
             if resp.status_code == 400:
                 message = _api_message(resp)
                 hinted = _missing_field_names(resp)
-                # 서버가 "이 필드가 필요하다"고 알려 주면 그 이름을 먼저 시도
+                learned = False
+
                 for name in hinted:
-                    if name != "password" and name not in tried:
+                    if name == "password":
+                        continue
+                    if name in LOGIN_EXTRA_DEFAULTS and name not in extras:
+                        # device 같은 부수 필드는 기본값을 채워 넣고 같은 이름으로 재시도
+                        extras[name] = LOGIN_EXTRA_DEFAULTS[name]
+                        tried.remove(field)
+                        candidates.insert(0, field)
+                        learned = True
+                        log.debug("로그인 본문에 %s=%r 를 추가합니다", name, extras[name])
+                    elif name not in tried:
+                        # 그 외에는 아이디를 담을 필드 이름으로 본다
                         candidates.insert(0, name)
-                if not hinted and not candidates:
+                        learned = True
+
+                if not learned and not candidates:
                     raise AuthError(
                         f"로그인이 거부되었습니다. {message}".strip()
                         or "로그인이 거부되었습니다."

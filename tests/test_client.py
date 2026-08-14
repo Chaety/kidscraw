@@ -448,3 +448,54 @@ def test_balanced_slice_handles_nesting_and_strings():
     assert _balanced_slice(text, start, "[", "]") == '[{"a":[1,2]},{"b":"]잘못된괄호["}]'
     assert _balanced_slice(text, 0, "[", "]") is None
     assert _balanced_slice("[1,2", 0, "[", "]") is None
+
+
+def test_login_fills_in_required_extra_field():
+    """서버가 device 같은 부수 필드를 요구하면 기본값을 채워 재시도한다."""
+    bodies: list[dict] = []
+
+    def handler(url, kwargs):
+        payload = kwargs.get("json") or {}
+        bodies.append(payload)
+        if "device" not in payload:
+            return make_response(
+                url=url, status=400, body=json.dumps({"device": ["This field is required."]})
+            )
+        return make_response(url=url, body=json.dumps({"success": True}))
+
+    session = _login_session(handler)
+    session.cookies.set("sessionid", "abc", domain="www.kidsnote.com", path="/")
+
+    client = KidsnoteClient(session=session, delay=0)
+    client.login("01012345678", "secret")
+
+    assert bodies[0] == {"username": "01012345678", "password": "secret"}
+    assert bodies[1] == {"username": "01012345678", "password": "secret", "device": "w"}
+
+
+def test_resolve_kind_url_falls_back_to_next_candidate():
+    web_url = f"{BASE_URL}/api/web/children/777/reports/"
+    session = FakeSession(
+        {
+            "/api/v1_2/children/777/reports/": make_response(
+                url=f"{BASE_URL}/api/v1_2/children/777/reports/", status=404, body="{}"
+            ),
+            "/api/web/children/777/reports/": make_response(
+                url=web_url, body=json.dumps({"count": 1, "next": None, "results": [{"id": 1}]})
+            ),
+        }
+    )
+    client = KidsnoteClient(session=session, delay=0)
+
+    assert client.resolve_kind_url("777", "reports") == web_url
+    assert [item["id"] for item in client.iter_entries("777", "reports")] == [1]
+
+
+def test_resolve_kind_url_reports_every_attempt():
+    client = KidsnoteClient(session=FakeSession({}), delay=0)
+    with pytest.raises(KidsnoteError) as excinfo:
+        client.resolve_kind_url("777", "reports")
+
+    message = str(excinfo.value)
+    assert "/api/v1_2/children/{child}/reports/" in message
+    assert "/api/web/children/{child}/reports/" in message

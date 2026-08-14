@@ -224,13 +224,23 @@ def run_doctor(
             diag.warn(f"{kind} 은(는) 지원 목록에 없습니다")
             continue
 
+        resolver = getattr(client, "resolve_kind_url", None)
+        if resolver is not None:
+            try:
+                diag.good(f"목록 주소: {_path(resolver(child_id, kind))}")
+            except KidsnoteError as exc:
+                diag.fail(
+                    f"{kind} 목록 주소를 찾지 못했습니다: {_short(exc, 300)}",
+                    "브라우저에서 알림장 화면을 열고 개발자도구 Network → Fetch/XHR 의 "
+                    "/api/ 주소를 확인해 kidscraw/client.py 의 KIND_PATH_CANDIDATES 에 "
+                    "추가해 주세요.",
+                )
+                continue
+
         try:
             total = client.count_entries(child_id, kind)
         except KidsnoteError as exc:
-            diag.fail(
-                f"{kind} 목록 요청 실패: {_short(exc)}",
-                f"kidscraw/client.py 의 KIND_PATHS['{kind}'] 경로가 바뀌었을 수 있습니다.",
-            )
+            diag.fail(f"{kind} 목록 요청 실패: {_short(exc)}")
             continue
 
         if total is None:
