@@ -256,16 +256,19 @@ def test_iter_entries_follows_pagination():
 
 def test_iter_entries_stops_at_max_pages():
     url = f"{BASE_URL}/api/v1_2/children/777/reports/"
-    session = FakeSession(
-        {
-            "reports/": make_response(
-                url=url, body=json.dumps({"count": 99, "next": url, "results": [{"id": 1}]})
-            )
-        }
-    )
-    client = KidsnoteClient(session=session, delay=0)
+    counter = {"n": 0}
+
+    def handler(_url, kwargs):
+        counter["n"] += 1
+        return make_response(
+            url=url,
+            body=json.dumps({"count": 99, "next": url, "results": [{"id": counter["n"]}]}),
+        )
+
+    client = KidsnoteClient(session=FakeSession({"reports/": handler}), delay=0)
     items = list(client.iter_entries("777", "reports", max_pages=3))
     assert len(items) == 3
+    assert len({i["id"] for i in items}) == 3
 
 
 def test_unknown_kind_is_rejected():
@@ -736,6 +739,7 @@ def test_next_request_forms():
     assert _next_request(base, params, "https://x/y") == ("https://x/y", None)
     assert _next_request(base, params, "/a/b") == (f"{BASE_URL}/a/b", None)
     assert _next_request(base, params, "TOKEN") == (base, {"page_size": 30, "cursor": "TOKEN"})
+    assert _next_request(base, params, "TOKEN", "page")[1]["page"] == "TOKEN"
 
 
 def test_albums_use_their_own_api_version():
@@ -758,3 +762,70 @@ def test_album_resolution_picks_v1_3():
     assert client.resolve_kind_url("5174226", "albums") == (
         f"{KAPI_URL}/v1_3/children/5174226/albums/"
     )
+
+
+# ----------------------------------------------------------------------
+# 커서 파라미터 이름 찾아내기
+# ----------------------------------------------------------------------
+
+
+def paged_server(param: str, pages: list[list[int]], token: str = "TOK"):
+    """`param` 이라는 이름으로만 페이지가 넘어가는 가짜 서버."""
+
+    def handler(url, kwargs):
+        params = dict(kwargs.get("params") or {})
+        index = 0
+        if params.get(param) == token:
+            index = 1
+        ids = pages[index]
+        nxt = token if index + 1 < len(pages) else None
+        return make_response(
+            url=url,
+            body=json.dumps({"next": nxt, "results": [{"id": i} for i in ids]}),
+        )
+
+    return handler
+
+
+def test_cursor_param_name_is_discovered():
+    """'cursor' 로 안 넘어가면 다른 이름을 시도한다."""
+    session = FakeSession({"/reports/": paged_server("page", [[1, 2], [3, 4]])})
+    client = KidsnoteClient(session=session, delay=0)
+
+    ids = [item["id"] for item in client.iter_entries("777", "reports")]
+    assert ids == [1, 2, 3, 4]
+    assert client._cursor_param == "page"
+
+
+def test_discovered_name_is_reused():
+    session = FakeSession({"/reports/": paged_server("page", [[1, 2], [3, 4]])})
+    client = KidsnoteClient(session=session, delay=0)
+    list(client.iter_entries("777", "reports"))
+
+    session.calls.clear()
+    list(client.iter_entries("777", "reports"))
+    used = [dict(c[2].get("params") or {}) for c in session.calls]
+    assert not any("cursor" in p for p in used), "이미 찾은 이름을 두고 또 헤맵니다"
+
+
+def test_repeated_items_are_never_yielded_twice():
+    """서버가 같은 페이지를 또 줘도 같은 글을 두 번 세지 않는다."""
+
+    def stuck(url, kwargs):
+        return make_response(
+            url=url, body=json.dumps({"next": "TOK", "results": [{"id": 1}, {"id": 2}]})
+        )
+
+    client = KidsnoteClient(session=FakeSession({"/reports/": stuck}), delay=0)
+    ids = [item["id"] for item in client.iter_entries("777", "reports")]
+    assert ids == [1, 2], f"중복이 나왔습니다: {ids}"
+
+
+def test_gives_up_cleanly_when_no_name_works():
+    def stuck(url, kwargs):
+        return make_response(
+            url=url, body=json.dumps({"next": "TOK", "results": [{"id": 1}]})
+        )
+
+    client = KidsnoteClient(session=FakeSession({"/reports/": stuck}), delay=0)
+    assert [i["id"] for i in client.iter_entries("777", "reports")] == [1]

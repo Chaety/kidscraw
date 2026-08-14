@@ -102,8 +102,10 @@ KIND_PATH_CANDIDATES = {
 }
 KIND_PATHS = {kind: paths[0] for kind, paths in KIND_PATH_CANDIDATES.items()}
 
-# 다음 페이지를 가리키는 커서를 담는 쿼리 파라미터 (Django REST 기본값)
+# 다음 페이지를 가리키는 커서를 담는 쿼리 파라미터.
+# 서버마다 이름이 달라서 추측하지 않고, 실제로 페이지가 넘어가는 이름을 찾아 쓴다.
 CURSOR_PARAM = "cursor"
+CURSOR_PARAM_CANDIDATES = ("cursor", "page", "c", "next", "next_cursor", "offset")
 
 # 어린이집(center)·반(cls) 을 함께 보내면 서버가 '지금 반'으로 걸러 버린다.
 # 추억보기(kapi)는 이 값 없이 아이의 전체 기록을 주므로 아무 데도 붙이지 않는다.
@@ -154,6 +156,7 @@ class KidsnoteClient:
         self._me_cache: dict[str, Any] | None = None
         self._kind_urls: dict[tuple[str, str], str] = {}
         self._child_context: dict[str, dict[str, Any]] = {}
+        self._cursor_param: str | None = None
 
     # ------------------------------------------------------------------
     # 저수준 요청
@@ -555,27 +558,61 @@ class KidsnoteClient:
         page_size: int = 30,
         max_pages: int | None = None,
     ) -> Iterator[dict[str, Any]]:
-        """알림장/앨범을 최신순으로 하나씩 내놓는다 (페이지네이션 자동 처리)."""
+        """알림장/앨범을 최신순으로 하나씩 내놓는다 (페이지네이션 자동 처리).
+
+        커서를 담는 파라미터 이름이 서버마다 달라서, 넘겨 봤는데 같은 항목이
+        또 오면 다른 이름으로 바꿔 시도한다. 한 번 통한 이름은 기억해 둔다.
+        """
         base_url = self.resolve_kind_url(child_id, kind)
         base_params = self._list_params(child_id, page_size=page_size, kind=kind)
 
         url: str | None = base_url
         params: dict[str, Any] | None = base_params
+        token: str | None = None
+        names = [self._cursor_param] if self._cursor_param else list(CURSOR_PARAM_CANDIDATES)
+
+        seen_ids: set[str] = set()
+        seen_tokens: set[str] = set()
         page = 0
-        seen_cursors: set[str] = set()
 
         while url:
-            data = self.get_json(url, params=params)
+            data = self.get_json(url, params)
             if not isinstance(data, dict):
                 raise KidsnoteError(f"예상과 다른 응답 형식: {type(data).__name__}")
 
             results = data.get("results")
             if results is None:
-                # 페이지네이션 없이 배열만 주는 경우도 방어
                 results = data.get("data") or []
+
+            fresh = []
             for item in results:
-                if isinstance(item, dict):
-                    yield item
+                if not isinstance(item, dict):
+                    continue
+                key = str(item.get("id") or item.get("pk") or "")
+                if key and key in seen_ids:
+                    continue      # 같은 항목을 두 번 세지 않는다
+                if key:
+                    seen_ids.add(key)
+                fresh.append(item)
+
+            if fresh:
+                if token is not None and self._cursor_param is None:
+                    # 이 이름으로 페이지가 넘어갔다. 기억해 둔다.
+                    self._cursor_param = names[0]
+                    log.info("%s 목록은 '%s' 로 페이지를 넘깁니다", kind, names[0])
+                yield from fresh
+            elif token is not None:
+                # 넘겼는데 새 항목이 없다 = 이 파라미터 이름으로는 안 넘어간다
+                names.pop(0)
+                if names and self._cursor_param is None:
+                    log.debug("커서 파라미터 '%s' 실패, 다음 후보로", names[0])
+                    params = {**base_params, names[0]: token}
+                    url = base_url
+                    continue
+                log.warning(
+                    "%s 목록의 페이지를 넘기지 못했습니다 (커서 파라미터 이름을 못 찾음)", kind
+                )
+                return
 
             page += 1
             if max_pages is not None and page >= max_pages:
@@ -585,15 +622,14 @@ class KidsnoteClient:
             if not nxt or not isinstance(nxt, str):
                 return
 
-            url, params = _next_request(base_url, base_params, nxt)
+            url, params = _next_request(base_url, base_params, nxt, names[0])
+            token = (params or {}).get(names[0]) if params else None
 
-            # 서버가 같은 커서를 계속 주면 무한히 돈다. 한 번 본 커서면 멈춘다.
-            cursor = (params or {}).get(CURSOR_PARAM)
-            if cursor:
-                if cursor in seen_cursors:
+            if token:
+                if token in seen_tokens:
                     log.warning("같은 커서가 반복되어 %s 수집을 멈춥니다", kind)
                     return
-                seen_cursors.add(cursor)
+                seen_tokens.add(token)
 
     def count_entries(self, child_id: str, kind: str = "reports") -> int | None:
         """응답의 count 값.
@@ -738,6 +774,7 @@ def _next_request(
     base_url: str,
     base_params: dict[str, Any],
     nxt: str,
+    cursor_param: str = CURSOR_PARAM,
 ) -> tuple[str, dict[str, Any] | None]:
     """응답의 `next` 값을 다음 요청(주소, 파라미터)으로 바꾼다.
 
@@ -754,7 +791,7 @@ def _next_request(
         return value, None
     if value.startswith("/"):
         return BASE_URL + value, None
-    return base_url, {**base_params, CURSOR_PARAM: value}
+    return base_url, {**base_params, cursor_param: value}
 
 
 def _network_reason(exc: requests.RequestException, url: str) -> str:
