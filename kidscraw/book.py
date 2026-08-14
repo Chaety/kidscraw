@@ -18,7 +18,17 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
-from kidscraw.layouts import COLUMNS, ROWS, Template, distribute, plan_entry
+from kidscraw.layouts import (
+    COLUMNS,
+    FULL_PAGE_CHARS_PER_LINE,
+    FULL_PAGE_LINES,
+    ROWS,
+    TEXT_ONLY,
+    Template,
+    distribute,
+    plan_entry,
+    text_box,
+)
 from kidscraw.models import clean_text, report_details
 from kidscraw.storage import Storage
 
@@ -128,7 +138,7 @@ def build_book(
                 "month": (row["date"] or "")[5:7],
                 "kind": row["kind"],
                 "label": _entry_label(row),
-                "preview": (entry_pages[-1].get("text") or "")[:60],
+                "preview": (entry_pages[0].get("text") or "")[:60],
             }
         )
 
@@ -218,6 +228,7 @@ def _entry_pages(
     templates = plan_entry(len(images), seed=seed)
 
     pages: list[dict[str, Any]] = []
+    chunks: list[str] = []
     for position, (template, start, take) in enumerate(distribute(len(images), templates)):
         tiles = assign_to_slots(template, images[start : start + take])
         page: dict[str, Any] = {
@@ -230,12 +241,102 @@ def _entry_pages(
             "parts": len(templates),
         }
         if template.text and position == 0:
-            page["text"] = text
+            chunks = split_note(
+                text, template, has_title=bool(header["title"]), has_details=bool(details)
+            )
+            page["text"] = chunks[0]
             page["details"] = details
+            # 검색은 잘린 조각이 아니라 글 전체를 대상으로 한다
             page["search"] = f"{row['title']} {text} {row['author']}".lower()
         pages.append(page)
 
+    # 한 칸에 다 못 담은 글은 **잘라내지 않고** 이어지는 쪽으로 넘긴다.
+    for chunk in chunks[1:]:
+        pages.append(
+            {
+                "type": "spread",
+                **header,
+                "template": TEXT_ONLY.name,
+                "areas": TEXT_ONLY.css(),
+                "tiles": [],
+                "text": chunk,
+                "continued": True,
+            }
+        )
+
+    for position, page in enumerate(pages, start=1):
+        page["part"] = position
+        page["parts"] = len(pages)
+
     return pages
+
+
+# ----------------------------------------------------------------------
+# 긴 글 나누기
+# ----------------------------------------------------------------------
+
+TITLE_LINES = 2         # 제목이 차지하는 줄 수(대략)
+DETAIL_LINES = 2        # 아래 정보 줄(식사·낮잠 등)이 차지하는 줄 수
+
+
+def fit_text(text: str, chars_per_line: int, lines: int) -> tuple[str, str]:
+    """상자에 들어갈 만큼과 남는 만큼으로 글을 자른다.
+
+    한글은 어디서든 줄이 바뀌므로 글자 수로 줄 수를 세도 충분히 맞는다.
+    문단(줄바꿈)은 그대로 유지한다.
+    """
+    if not text:
+        return "", ""
+    if chars_per_line <= 0 or lines <= 0:
+        return "", text
+
+    budget = lines
+    taken: list[str] = []
+    paragraphs = text.split("\n")
+
+    for index, paragraph in enumerate(paragraphs):
+        needed = max(1, -(-len(paragraph) // chars_per_line))
+        if needed <= budget:
+            taken.append(paragraph)
+            budget -= needed
+            continue
+        if budget <= 0:
+            return "\n".join(taken), "\n".join(paragraphs[index:])
+        cut = _nice_cut(paragraph, budget * chars_per_line)
+        taken.append(paragraph[:cut].rstrip())
+        rest = "\n".join([paragraph[cut:].lstrip(), *paragraphs[index + 1 :]])
+        return "\n".join(taken), rest
+
+    return "\n".join(taken), ""
+
+
+def _nice_cut(paragraph: str, cut: int) -> int:
+    """말이 끊기지 않도록 끊는 자리를 문장·낱말 끝으로 당긴다."""
+    window_start = max(0, cut - 24)
+    window = paragraph[window_start:cut]
+    for mark in ("다. ", "요. ", ". ", "! ", "? ", " "):
+        found = window.rfind(mark)
+        if found != -1:
+            return window_start + found + len(mark)
+    return cut
+
+
+def split_note(
+    text: str, template: Template, *, has_title: bool = False, has_details: bool = False
+) -> list[str]:
+    """글을 [첫 쪽 글 타일, 이어지는 전면 쪽들] 로 나눈다."""
+    chars, lines = text_box(template)
+    reserve = (TITLE_LINES if has_title else 0) + (DETAIL_LINES if has_details else 0)
+    head, rest = fit_text(text, chars, max(1, lines - reserve))
+
+    chunks = [head]
+    while rest:
+        piece, rest = fit_text(rest, FULL_PAGE_CHARS_PER_LINE, FULL_PAGE_LINES)
+        if not piece:            # 더 못 나누면 남은 것을 통째로 (무한루프 방지)
+            chunks.append(rest)
+            break
+        chunks.append(piece)
+    return chunks
 
 
 PAGE_ASPECT = 4 / 3        # 레퍼런스 포토북과 같은 가로 단면

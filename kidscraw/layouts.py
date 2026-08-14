@@ -413,6 +413,33 @@ def _text_only() -> Template:
     )
 
 
+TEXT_ONLY = _text_only()
+
+
+# ----------------------------------------------------------------------
+# 글이 몇 자나 들어가는가
+# ----------------------------------------------------------------------
+#
+# 글 타일에 안 들어가는 글은 **잘라내지 않고 다음 쪽으로 넘긴다.** 그러려면
+# 조판 전에 '이 칸에 몇 줄이 들어가는지'를 알아야 한다. 웹 뷰어(12.5px/1.75)와
+# PDF(9pt/15pt)가 거의 같은 밀도라서 아래 한 쌍의 숫자로 둘 다 맞는다.
+# 넉넉하게 잡아 두면 잘리는 대신 여백이 조금 남을 뿐이라, 일부러 보수적으로 센다.
+
+FULL_PAGE_CHARS_PER_LINE = 74   # 전면 폭에 들어가는 한글 글자 수
+FULL_PAGE_LINES = 28            # 전면 높이에 들어가는 줄 수
+
+
+def text_box(template: Template) -> tuple[int, int]:
+    """글 타일에 들어가는 (한 줄 글자 수, 줄 수)."""
+    try:
+        _, _, colspan, rowspan = template.rect("T")
+    except KeyError:
+        return 0, 0
+    chars = max(8, int(FULL_PAGE_CHARS_PER_LINE * colspan / COLUMNS))
+    lines = max(1, int(FULL_PAGE_LINES * rowspan / ROWS))
+    return chars, lines
+
+
 def distribute(photo_count: int, pages: list[Template]) -> Iterator[tuple[Template, int, int]]:
     """각 쪽에 사진을 몇 장씩 나눠 담을지. (템플릿, 시작index, 장수)"""
     start = 0

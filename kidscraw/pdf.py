@@ -12,7 +12,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Callable
 
-from kidscraw.book import KIND_LABEL, assign_to_slots, date_label
+from kidscraw.book import KIND_LABEL, assign_to_slots, date_label, split_note
 from kidscraw.layouts import COLUMNS, ROWS, Template, distribute, plan_entry
 from kidscraw.models import clean_text, report_details
 from kidscraw.storage import Storage
@@ -354,24 +354,37 @@ def build_pdf(
                 _draw_tile(canvas, template, tile["slot"], tile["image"], board)
 
             if template.text and part == 0:
+                # 웹 뷰어와 **같은 자리에서** 글을 끊는다 (book.split_note).
+                # 그래야 화면에서 본 책과 인쇄본의 쪽이 어긋나지 않는다.
+                chunks = split_note(
+                    text,
+                    template,
+                    has_title=bool(row["title"]),
+                    has_details=bool(details),
+                )
+                pending = list(chunks[1:])
                 leftover = _draw_note(
                     canvas,
                     template,
                     board,
                     title=row["title"] or "",
-                    text=text,
+                    text=chunks[0],
                     details=details,
                     styles=(title_style, body_style, detail_style),
                 )
-                # 글이 길어 못 담았으면 다음 쪽에 이어 적는다 (잘리면 안 된다)
-                while leftover:
+                # 그래도 남으면 다음 쪽에 이어 적는다 (글이 잘리면 안 된다)
+                while leftover or pending:
                     new_page()
                     _draw_head(
-                        canvas, row, page_w, page_h, margin, bold, regular, ink, rose, soft
+                        canvas, row, page_w, page_h, margin, bold, regular, ink, rose,
+                        soft, label="이어서",
                     )
-                    before = len(leftover)
-                    leftover = _flow_into(canvas, leftover, board)
-                    if len(leftover) == before and leftover:
+                    story = leftover or _note_story(
+                        "", pending.pop(0), {}, (title_style, body_style, detail_style)
+                    )
+                    before = len(story)
+                    leftover = _flow_into(canvas, story, board)
+                    if leftover and len(leftover) == before:
                         break
 
     stamp_page_number()
@@ -379,14 +392,16 @@ def build_pdf(
     return result
 
 
-def _draw_head(canvas, row, page_w, page_h, margin, bold, regular, ink, rose, soft) -> None:
-    """쪽 머리말: 날짜, 종류, 반."""
+def _draw_head(
+    canvas, row, page_w, page_h, margin, bold, regular, ink, rose, soft, label=None
+) -> None:
+    """쪽 머리말: 날짜, 종류, 반. label 로 '이어서' 같은 표시를 바꿀 수 있다."""
     top = page_h - margin
     canvas.setFillColor(ink)
     canvas.setFont(bold, 16)
     canvas.drawString(margin, top - 15, date_label(row["date"]))
 
-    label = KIND_LABEL.get(row["kind"], row["kind"])
+    label = label or KIND_LABEL.get(row["kind"], row["kind"])
     canvas.setFont(regular, 8)
     width = canvas.stringWidth(label, regular, 8)
     chip_x = margin + canvas.stringWidth(date_label(row["date"]), bold, 16) + 8
@@ -441,31 +456,25 @@ def _draw_tile(canvas, template: Template, slot: str, image: dict, board) -> Non
     except Exception:
         return
 
-    # 칸을 꽉 채우고 넘치는 부분은 잘라낸다 (웹 뷰어의 object-fit: cover 와 같게).
+    # 사진은 자르지 않는다. 칸 안에 원본 비율 그대로 넣고 가운데 맞춘다.
     ratio = _drawable_ratio(drawable, image)
     if ratio >= width / height:
-        draw_h = height
-        draw_w = height * ratio
-    else:
         draw_w = width
         draw_h = width / ratio
+    else:
+        draw_h = height
+        draw_w = height * ratio
 
-    # 얼굴이 위쪽에 오는 사진이 많아 조금 위를 기준으로 맞춘다
-    offset_x = x - (draw_w - width) / 2
-    offset_y = y - (draw_h - height) * 0.62
+    offset_x = x + (width - draw_w) / 2
+    offset_y = y + (height - draw_h) / 2
 
-    canvas.saveState()
-    path = canvas.beginPath()
-    path.rect(x, y, width, height)
-    canvas.clipPath(path, stroke=0, fill=0)
     try:
         canvas.drawImage(
             drawable, offset_x, offset_y, width=draw_w, height=draw_h,
-            preserveAspectRatio=False, mask="auto",
+            preserveAspectRatio=True, anchor="c", mask="auto",
         )
     except Exception:
         pass
-    canvas.restoreState()
 
 
 def _drawable_ratio(drawable: Any, image: dict) -> float:

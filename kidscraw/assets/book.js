@@ -58,7 +58,8 @@
     return (
       '<div class="page-head">' +
       '<span class="page-date">' + esc(page.dateLabel || "") + "</span>" +
-      '<span class="page-kind">' + esc(page.kindLabel || "") + "</span>" +
+      '<span class="page-kind">' +
+      esc(page.continued ? "이어서" : page.kindLabel || "") + "</span>" +
       '<span class="page-class">' + esc(page.className || "") + "</span>" +
       "</div>"
     );
@@ -146,6 +147,25 @@
     return '<section class="' + cls + '" data-page="' + page.n + '">' + inner + "</section>";
   }
 
+  /* 글이 칸을 넘치면 스크롤을 만들지 말고 글자를 조금 줄인다.
+     쪽을 나눌 때 이미 들어갈 만큼만 담아 두므로 여기서 줄어드는 일은 드물다.
+     화면 크기·글꼴에 따라 한두 줄 모자랄 때를 위한 안전장치다. */
+  function fitNotes(root) {
+    var notes = root.querySelectorAll(".entry-text");
+    for (var i = 0; i < notes.length; i += 1) {
+      var el = notes[i];
+      el.style.fontSize = "";
+      var size = parseFloat(window.getComputedStyle(el).fontSize) || 12.5;
+      var floor = size * 0.7;
+      var guard = 0;
+      while (el.scrollHeight > el.clientHeight + 1 && size > floor && guard < 30) {
+        size -= 0.4;
+        el.style.fontSize = size + "px";
+        guard += 1;
+      }
+    }
+  }
+
   function render(direction) {
     var view = views()[current] || [];
     bookEl.className = "book";
@@ -154,6 +174,7 @@
         return renderPage(pages[pageIndex], "solo");
       })
       .join("");
+    fitNotes(bookEl);
 
     if (direction) {
       var cls = direction > 0 ? "turn-next" : "turn-prev";
@@ -282,9 +303,15 @@
 
   // ---------------------------------------------------------------- 인쇄
 
-  function printAll() {
-    var restore = bookEl.innerHTML;
-    var restoreClass = bookEl.className;
+  /* 인쇄할 때는 **책 전체**를 펼쳐 놓는다.
+     화면에는 지금 보는 쪽 하나만 그려 두기 때문에, 이걸 하지 않으면
+     브라우저 인쇄(Ctrl+P)로 PDF 를 만들 때 한 쪽만 나온다. 인쇄 단추뿐
+     아니라 Ctrl+P 로 들어와도 같도록 beforeprint 에서도 펼친다. */
+  var expanded = null;
+
+  function expandForPrint() {
+    if (expanded) return;
+    expanded = { html: bookEl.innerHTML, cls: bookEl.className };
     bookEl.className = "book print-all";
     bookEl.innerHTML = pages
       .filter(function (page) {
@@ -297,15 +324,27 @@
 
     var images = bookEl.querySelectorAll("img");
     for (var i = 0; i < images.length; i += 1) images[i].loading = "eager";
+    fitNotes(bookEl);
+  }
 
+  function collapseAfterPrint() {
+    if (!expanded) return;
+    bookEl.className = expanded.cls;
+    bookEl.innerHTML = expanded.html;
+    expanded = null;
+    render(0);
+  }
+
+  function printAll() {
+    expandForPrint();
     window.setTimeout(function () {
       window.print();
-      window.setTimeout(function () {
-        bookEl.className = restoreClass;
-        bookEl.innerHTML = restore;
-      }, 400);
+      window.setTimeout(collapseAfterPrint, 400);
     }, 350);
   }
+
+  window.addEventListener("beforeprint", expandForPrint);
+  window.addEventListener("afterprint", collapseAfterPrint);
 
   // ---------------------------------------------------------------- 이벤트
 

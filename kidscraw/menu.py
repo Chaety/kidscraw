@@ -342,7 +342,26 @@ def _split_books(cfg: Config) -> int:
     if split is None:
         print("  그런 번호는 없습니다.")
         return 1
-    return _run(["book", "--split", split, "--open"])
+
+    print()
+    print("  무엇으로 만들까요?")
+    print("    1  책 뷰어(HTML)      — 넘겨 보기·검색")
+    print("    2  PDF               — 인쇄·보관용 (묶음마다 파일 하나)")
+    print("    3  둘 다")
+    print()
+    what = input("  번호: ").strip() or "1"
+    if what not in ("1", "2", "3"):
+        print("  그런 번호는 없습니다.")
+        return 1
+
+    code = 0
+    if what in ("1", "3"):
+        code |= _run(["book", "--split", split, "--open"])
+    if what in ("2", "3"):
+        print()
+        print("  PDF 를 만드는 중입니다. 사진이 많으면 몇 분 걸립니다...")
+        code |= _run(["pdf", "--split", split])
+    return code
 
 
 def _open_config(cfg: Config) -> int:

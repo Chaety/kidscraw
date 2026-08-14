@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 
@@ -148,3 +149,48 @@ def test_split_build_makes_one_book_per_period(populated_store: Storage, tmp_pat
         assert result.entries == period["entries"]
     # 나눠 만든 책의 글 수 합계가 전체와 같아야 한다 (새거나 겹치지 않는다)
     assert sum(r.entries for _, r in made) == 5
+
+
+def test_split_pdf_makes_one_file_per_period(populated_store: Storage, tmp_path: Path, monkeypatch):
+    """학기별 PDF. 브라우저 인쇄로 한 쪽씩 뽑을 필요가 없어야 한다."""
+    pytest.importorskip("reportlab")
+
+    from kidscraw.cli import _build_split_pdfs
+    from kidscraw.config import Config
+    from kidscraw.pdf import PdfError, register_fonts
+
+    try:
+        register_fonts()
+    except PdfError:
+        pytest.skip("이 시스템에 한글 폰트가 없습니다")
+
+    cfg = Config()
+    cfg.data_dir = tmp_path / "data"
+
+    import kidscraw.cli as cli
+
+    monkeypatch.setattr(cli, "open_store", lambda _cfg: _keep(populated_store))
+
+    args = SimpleNamespace(
+        out=str(tmp_path / "pdfs"), child=None, kinds=None, since=None, until=None,
+        photos_per_page=None, title=None, font=None, page_size="A4", split="year",
+    )
+    assert _build_split_pdfs(args, cfg) == 0
+
+    made = sorted(p.name for p in (tmp_path / "pdfs").glob("*.pdf"))
+    assert made == ["2024년.pdf", "2025년.pdf"]
+    for path in (tmp_path / "pdfs").glob("*.pdf"):
+        assert path.read_bytes().startswith(b"%PDF-")
+
+
+class _keep:
+    """with 문에서 store 가 닫히지 않도록 감싼다."""
+
+    def __init__(self, store):
+        self.store = store
+
+    def __enter__(self):
+        return self.store
+
+    def __exit__(self, *exc):
+        return False

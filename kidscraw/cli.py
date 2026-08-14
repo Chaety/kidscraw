@@ -303,6 +303,9 @@ __CARDS__
 def cmd_pdf(args: argparse.Namespace, cfg: Config) -> int:
     from kidscraw.pdf import PdfError, build_pdf
 
+    if getattr(args, "split", None):
+        return _build_split_pdfs(args, cfg)
+
     out_path = Path(args.out) if args.out else cfg.data_dir / "kidscraw.pdf"
     with open_store(cfg) as store:
         try:
@@ -325,6 +328,64 @@ def cmd_pdf(args: argparse.Namespace, cfg: Config) -> int:
     print(f"PDF를 만들었습니다: {result.output}")
     print(f"  글 {result.entries}편 · 사진 {result.photos}장 · {result.pages}쪽")
     return 0
+
+
+def _build_split_pdfs(args, cfg: Config) -> int:
+    """기간별로 PDF 를 따로 만든다.
+
+    브라우저 인쇄로는 한 쪽씩밖에 안 나오는 경우가 있어서, 학기별 책도
+    여기서 통째로 PDF 로 뽑을 수 있게 한다.
+    """
+    from kidscraw.book import list_periods, period_bounds
+    from kidscraw.pdf import PdfError, build_pdf
+
+    base = Path(args.out) if args.out else cfg.data_dir / "pdf"
+    if base.suffix.lower() == ".pdf":       # 파일 이름을 줬으면 그 폴더에 모은다
+        base = base.parent / base.stem
+    base.mkdir(parents=True, exist_ok=True)
+    kinds = parse_kinds(args.kinds, cfg)
+
+    with open_store(cfg) as store:
+        periods = list_periods(store, args.split, child_id=args.child, kinds=kinds)
+        if not periods:
+            print("나눌 기록이 없습니다.")
+            return 1
+
+        print(f"{len(periods)}개 묶음으로 나눕니다 ({args.split})")
+        failed = 0
+        for period in periods:
+            since, until = period_bounds(period["key"], args.split)
+            out_path = base / f"{_safe_name(period['label'])}.pdf"
+            try:
+                result = build_pdf(
+                    store,
+                    out_path,
+                    child_id=args.child,
+                    kinds=kinds,
+                    since=max(since, args.since) if args.since else since,
+                    until=min(until, args.until) if args.until else until,
+                    photos_per_page=args.photos_per_page or cfg.photos_per_page,
+                    title=args.title or period["label"],
+                    font_path=args.font,
+                    page_size=args.page_size,
+                )
+            except PdfError as exc:
+                failed += 1
+                print(f"  · {period['label']:<14} 실패: {exc}")
+                continue
+            print(
+                f"  · {period['label']:<14} 글 {result.entries}편 · "
+                f"{result.pages}쪽  → {out_path.name}"
+            )
+
+    print(f"\nPDF 폴더: {base}")
+    return 1 if failed else 0
+
+
+def _safe_name(label: str) -> str:
+    """파일 이름에 못 쓰는 글자를 뺀다."""
+    out = "".join("_" if ch in '\\/:*?"<>|' else ch for ch in label)
+    return out.strip().replace(" ", "_") or "book"
 
 
 def cmd_serve(args: argparse.Namespace, cfg: Config) -> int:
@@ -547,6 +608,11 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--title", help="책 제목")
     p.add_argument("--font", help="한글 TTF 폰트 경로")
     p.add_argument("--page-size", default="A4", choices=["A4", "LETTER"])
+    p.add_argument(
+        "--split",
+        choices=["year", "semester", "month"],
+        help="기간별로 나눠 여러 권으로 (연도/학기/월)",
+    )
     p.set_defaults(func=cmd_pdf)
 
     p = sub.add_parser("serve", help="책을 로컬 웹서버로 열기")

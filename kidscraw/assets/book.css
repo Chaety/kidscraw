@@ -116,6 +116,20 @@ html, body {
   box-shadow: 0 20px 44px rgba(0, 0, 0, 0.45);
 }
 
+/* 인쇄용으로 책 전체를 펼쳐 둔 상태. 화면에서는 잠깐 보였다 사라진다.
+   글자 크기를 재려면 쪽이 제 크기(4:3)를 가지고 있어야 한다. */
+.book.print-all {
+  display: block;
+  height: 100%;
+  aspect-ratio: auto;
+  overflow: hidden;
+}
+.book.print-all .page {
+  height: 100%;
+  aspect-ratio: 4 / 3;
+  margin: 0 auto 10px;
+}
+
 .page {
   flex: 1 1 100%;
   min-width: 0;
@@ -197,31 +211,40 @@ html, body {
   min-height: 0;
 }
 
+/* 사진은 **자르지 않는다.** 칸을 꽉 채우려고 cover 로 잘라내면 얼굴이나
+   배경이 날아간다. 칸 안에 원본 비율 그대로 앉히고, 남는 자리는 쪽 바탕이
+   그대로 보이게 둔다 — 인화한 사진을 앨범에 붙인 모양에 가깝다. */
 .tile.photo {
-  background: rgba(0, 0, 0, 0.16);
+  background: none;
   cursor: zoom-in;
   position: relative;
+  display: flex;
+  align-items: center;
+  justify-content: center;
 }
 .tile.photo img {
-  width: 100%;
-  height: 100%;
-  /* 칸의 비율에 맞는 사진을 골라 넣으므로 잘림이 크지 않다.
-     얼굴이 위쪽에 오는 사진이 많아 조금 위를 기준으로 맞춘다. */
-  object-fit: cover;
-  object-position: 50% 38%;
+  max-width: 100%;
+  max-height: 100%;
+  width: auto;
+  height: auto;
+  object-fit: contain;
   display: block;
+  border-radius: var(--radius);
+  box-shadow: 0 2px 8px rgba(0, 0, 0, 0.3);
   transition: transform 0.4s ease;
 }
-.tile.photo:hover img { transform: scale(1.04); }
+.tile.photo:hover img { transform: scale(1.03); }
 
 /* 동영상 타일 — 사진과 같은 칸에 앉되 재생 표시를 얹는다 */
 .tile.video { cursor: pointer; }
 .tile.video video {
-  width: 100%;
-  height: 100%;
-  object-fit: cover;
+  max-width: 100%;
+  max-height: 100%;
+  object-fit: contain;
   display: block;
   background: #000;
+  border-radius: var(--radius);
+  box-shadow: 0 2px 8px rgba(0, 0, 0, 0.3);
 }
 .tile.video .play {
   position: absolute;
@@ -265,9 +288,12 @@ html, body {
   color: var(--ink);
 }
 
+/* 글은 **스크롤하지 않는다.** 스크롤이 생긴다는 건 인쇄본에서 그만큼이
+   잘려 사라진다는 뜻이다. 칸에 안 들어가는 글은 조판 단계에서 이어지는
+   쪽으로 넘기고(book.py), 여기서는 넘칠 일이 없도록 감춰만 둔다. */
 .entry-text {
   flex: 1 1 auto;
-  overflow-y: auto;
+  overflow: hidden;
   font-size: 12.5px;
   line-height: 1.75;
   white-space: pre-wrap;
@@ -275,8 +301,6 @@ html, body {
   color: var(--ink-soft);
   padding-right: 6px;
 }
-.entry-text::-webkit-scrollbar { width: 5px; }
-.entry-text::-webkit-scrollbar-thumb { background: rgba(253, 250, 246, 0.25); border-radius: 3px; }
 .entry-text mark { background: var(--rose); color: var(--page); border-radius: 2px; padding: 0 2px; }
 
 .details {
@@ -442,10 +466,13 @@ html, body {
   .page {
     break-after: page;
     page-break-after: always;
+    break-inside: avoid;
     height: 100vh;
     width: 100%;
     print-color-adjust: exact;
     -webkit-print-color-adjust: exact;
   }
-  .entry-text { overflow: visible; }
+  /* 마지막 쪽 뒤에 빈 종이가 한 장 더 나오지 않도록 */
+  .page:last-child { break-after: auto; page-break-after: auto; }
+  .entry-text { overflow: hidden; }
 }

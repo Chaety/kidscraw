@@ -372,13 +372,35 @@ def test_split_menu_item_exists():
     [("1", "year"), ("2", "semester"), ("3", "month")],
 )
 def test_split_choices(monkeypatch, cfg, recorded, answer, split):
-    feed(monkeypatch, ["A", answer, "", "0"])
+    feed(monkeypatch, ["A", answer, "1", "", "0"])
     menu.run_menu(cfg)
     assert recorded == [["book", "--split", split, "--open"]]
 
 
+def test_split_can_make_pdfs(monkeypatch, cfg, recorded):
+    """학기별 책을 브라우저로 인쇄하지 않고 바로 PDF 로 뽑을 수 있어야 한다."""
+    feed(monkeypatch, ["A", "2", "2", "", "0"])
+    menu.run_menu(cfg)
+    assert recorded == [["pdf", "--split", "semester"]]
+
+
+def test_split_can_make_both(monkeypatch, cfg, recorded):
+    feed(monkeypatch, ["A", "2", "3", "", "0"])
+    menu.run_menu(cfg)
+    assert recorded == [
+        ["book", "--split", "semester", "--open"],
+        ["pdf", "--split", "semester"],
+    ]
+
+
 def test_bad_split_choice_does_nothing(monkeypatch, cfg, recorded):
     feed(monkeypatch, ["A", "9", "", "0"])
+    menu.run_menu(cfg)
+    assert recorded == []
+
+
+def test_bad_format_choice_does_nothing(monkeypatch, cfg, recorded):
+    feed(monkeypatch, ["A", "2", "9", "", "0"])
     menu.run_menu(cfg)
     assert recorded == []
 

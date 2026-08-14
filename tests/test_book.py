@@ -218,3 +218,81 @@ def test_explicit_title_wins(populated_store: Storage, tmp_path: Path):
         ).output.read_text(encoding="utf-8")
     )
     assert data["pages"][0]["title"] == "우리 하늘이"
+
+
+# ----------------------------------------------------------------------
+# 긴 글은 잘리지 않고 다음 쪽으로
+# ----------------------------------------------------------------------
+
+LONG_NOTE = "오늘은 아이들과 숲으로 산책을 다녀왔습니다. " * 60
+
+
+def test_long_note_flows_onto_extra_pages(populated_store: Storage, tmp_path: Path):
+    """글 타일에 안 들어가는 글은 스크롤이 아니라 '이어지는 쪽'으로 넘어간다."""
+    populated_store.conn.execute(
+        "UPDATE entries SET content = ? WHERE uid = 'reports:1000'", (LONG_NOTE,)
+    )
+    populated_store.conn.commit()
+
+    data = _payload(
+        build_book(populated_store, tmp_path / "book").output.read_text(encoding="utf-8")
+    )
+    entry = [p for p in data["pages"] if p.get("uid") == "reports:1000"]
+    joined = " ".join(p.get("text", "") for p in entry)
+
+    from kidscraw.models import clean_text
+
+    assert len([p for p in entry if p.get("continued")]) >= 1
+    # 쪽이 갈리는 자리의 공백만 다를 뿐, 글자는 하나도 사라지지 않아야 한다
+    assert _words(joined) == _words(clean_text(LONG_NOTE))
+
+
+def _words(text: str) -> list[str]:
+    return text.split()
+
+
+def test_note_chunks_fit_their_tile(populated_store: Storage, tmp_path: Path):
+    from kidscraw.book import split_note
+    from kidscraw.layouts import FULL_PAGE_CHARS_PER_LINE, FULL_PAGE_LINES, TEMPLATES, text_box
+
+    template = next(t for t in TEMPLATES if t.name == "text-tile-in-quad")
+    chunks = split_note(LONG_NOTE, template, has_title=True, has_details=True)
+
+    chars, lines = text_box(template)
+    assert len(chunks[0]) <= chars * lines
+    for chunk in chunks[1:]:
+        assert len(chunk) <= FULL_PAGE_CHARS_PER_LINE * FULL_PAGE_LINES
+
+
+def test_short_note_stays_on_one_page(populated_store: Storage, tmp_path: Path):
+    data = _payload(
+        build_book(populated_store, tmp_path / "book").output.read_text(encoding="utf-8")
+    )
+    assert not [p for p in data["pages"] if p.get("continued")]
+
+
+def test_fit_text_keeps_paragraphs(populated_store: Storage):
+    from kidscraw.book import fit_text
+
+    head, rest = fit_text("첫 줄\n둘째 줄\n셋째 줄", 20, 2)
+    assert head == "첫 줄\n둘째 줄"
+    assert rest == "셋째 줄"
+
+
+def test_fit_text_handles_empty_and_tiny_boxes():
+    from kidscraw.book import fit_text
+
+    assert fit_text("", 20, 3) == ("", "")
+    assert fit_text("가나다", 20, 0) == ("", "가나다")
+
+
+def test_text_breaks_at_a_sentence_not_mid_word():
+    """쪽이 넘어가는 자리가 낱말 한가운데면 읽기 나쁘다."""
+    from kidscraw.book import fit_text
+
+    text = "오늘은 숲으로 산책을 다녀왔습니다. 도토리를 주웠어요. 낙엽도 밟았습니다."
+    head, rest = fit_text(text, 20, 1)
+
+    assert head.endswith("."), f"문장 끝이 아닌 곳에서 끊겼습니다: {head!r}"
+    assert rest.startswith("도토리")
+    assert _words(head) + _words(rest) == _words(text)
