@@ -1,0 +1,33 @@
+# kidscraw 설정 파일 예시
+#
+#   cp config.example.toml config.toml && chmod 600 config.toml
+#
+# config.toml 은 .gitignore 에 들어 있습니다. 절대 커밋하지 마세요.
+# 비밀번호를 파일에 두기 싫으면 아래 password 줄을 지우고
+# 환경변수 KIDSNOTE_PASSWORD 를 쓰거나, 실행할 때마다 입력하면 됩니다.
+
+[auth]
+username = "키즈노트_아이디"
+# password = "키즈노트_비밀번호"      # 생략 가능 (환경변수 KIDSNOTE_PASSWORD 또는 실행 시 입력)
+# role = "father"                     # 로그인 후 역할 선택 화면이 뜰 때만 사용: father / mother / etc
+
+[storage]
+# 알림장 원문(SQLite)과 사진이 저장될 폴더
+data_dir = "./data"
+
+[crawl]
+timezone = "Asia/Seoul"
+# 수집할 종류: reports(알림장), albums(앨범)
+kinds = ["reports", "albums"]
+# 한 번에 받아올 개수 (너무 크게 잡으면 서버가 거부할 수 있음)
+page_size = 30
+# 요청 사이 대기 시간(초). 서버에 부담 주지 않도록 0.3 이상 권장
+delay = 0.4
+# 특정 아이만 받고 싶으면 아이 ID를 적으세요. 비워두면 전체.
+children = []
+
+[book]
+# 책 뷰어에서 한 페이지에 넣을 최대 사진 수
+photos_per_page = 4
+# 책 제목 (비워두면 아이 이름으로 자동 생성)
+title = ""

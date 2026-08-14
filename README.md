@@ -1,2 +1,195 @@
 # kidscraw
-키즈노트 크롤링 해서 책 페이지처럼 누적
+
+키즈노트 알림장·앨범을 내 컴퓨터로 모아서 **책처럼 넘겨보는** 도구입니다.
+
+어린이집을 옮기거나 아이가 졸업하면 앱에서 예전 글이 안 보이게 됩니다.
+그 전에 사진과 글을 통째로 내려받아 두고, 연도별 목차가 있는 책 한 권으로 만들어 둡니다.
+
+- **수집** — 키즈노트 웹에 내 계정으로 로그인해서 앱이 쓰는 것과 같은 JSON API로 글·사진을 받아옵니다
+- **보관** — 글은 SQLite에, 사진은 원본 화질 그대로 폴더에 저장합니다 (전부 내 PC 안에만)
+- **읽기** — 좌우로 넘기는 책 뷰어(HTML), 연/월 목차, 본문 검색
+- **인쇄** — A4 포토북 PDF로 내보내기
+
+```
+알림장 22편 · 사진 71장  →  book/index.html (61쪽)  ·  album.pdf (31쪽)
+```
+
+---
+
+## 설치
+
+Python 3.11 이상이 필요합니다.
+
+```bash
+git clone https://github.com/chaety/kidscraw.git
+cd kidscraw
+python -m venv .venv && source .venv/bin/activate     # 윈도우: .venv\Scripts\activate
+pip install -e .          # PDF까지 쓰려면:  pip install -e ".[pdf]"
+```
+
+## 5분 만에 시작하기
+
+```bash
+kidscraw init                 # config.toml 만들기 → 아이디 입력
+kidscraw login                # 로그인하고 세션 저장, 아이 목록 확인
+kidscraw sync --full          # 첫 글부터 전부 수집 (처음 한 번만 오래 걸립니다)
+kidscraw book --open          # 책 뷰어를 만들고 브라우저로 열기
+kidscraw pdf --out 우리아이.pdf  # 인쇄용 PDF
+```
+
+그 다음부터는 `kidscraw sync` 만 실행하면 **새로 올라온 글만** 이어서 받습니다.
+
+---
+
+## 명령어
+
+| 명령 | 하는 일 |
+|---|---|
+| `kidscraw init` | 설정 파일(`config.toml`) 생성 |
+| `kidscraw login` | 로그인 후 세션 저장 (다음부터 비밀번호 입력 불필요) |
+| `kidscraw children` | 계정에 연결된 아이와 ID 확인 |
+| `kidscraw sync` | 새 글·사진 수집 (증분) |
+| `kidscraw sync --full` | 첫 글까지 전부 수집 |
+| `kidscraw book` | 책 뷰어(HTML) 생성 |
+| `kidscraw pdf` | 인쇄용 PDF 생성 |
+| `kidscraw serve` | 책을 로컬 웹서버로 열기 (`http://127.0.0.1:8765`) |
+| `kidscraw stats` | 지금까지 모은 현황 |
+| `kidscraw probe` | 서버 원본 JSON 확인 (문제 진단용) |
+| `kidscraw reparse` | 재크롤링 없이 저장된 원본 JSON으로 다시 파싱 |
+
+자주 쓰는 옵션:
+
+```bash
+kidscraw sync --kinds reports          # 알림장만 (앨범 제외)
+kidscraw sync --since 2024-03-01       # 이 날짜 이후만
+kidscraw sync --no-media               # 글만 먼저 받고 사진은 나중에
+kidscraw book --child 12345 --title "하늘이 다섯 살"
+kidscraw pdf --since 2025-01-01 --until 2025-12-31 --out 2025.pdf
+```
+
+### 과거 데이터는 어디까지 받을 수 있나요?
+
+`--full` 을 쓰면 **가장 오래된 첫 알림장까지** 되감아 받습니다. 목록 API가 페이지 커서로
+계속 이어지기 때문에 연 단위 기록도 전부 가져옵니다.
+
+다만 한 가지 한계가 있습니다. **키즈노트 계정에서 아이 연결이 끊기면**(졸업·퇴소 후
+어린이집이 연결을 해제한 경우) 서버가 그 아이를 아예 목록에서 빼기 때문에 접근할 수
+없습니다. `kidscraw children` 에 보이는 아이는 전부 처음부터 받을 수 있으니,
+**아직 보일 때 미리 받아 두는 것**이 안전합니다.
+
+중간에 끊겨도 괜찮습니다. 글과 사진 수집이 분리돼 있어서 다시 `kidscraw sync` 를 실행하면
+받다 만 지점부터 이어집니다.
+
+---
+
+## 책 뷰어 사용법
+
+`kidscraw book` 을 실행하면 `data/book/index.html` 이 만들어집니다. 더블클릭으로 바로 열립니다
+(서버 필요 없음).
+
+| 조작 | |
+|---|---|
+| `←` `→` / 스페이스 | 쪽 넘기기 |
+| 화면 스와이프 | 모바일에서 쪽 넘기기 |
+| `t` | 목차 열기/닫기 |
+| `/` | 검색창으로 이동 |
+| `p` | 인쇄(브라우저에서 PDF로 저장) |
+| 사진 클릭 | 원본 크게 보기 |
+| `Esc` | 닫기 |
+
+조판 규칙은 실제 책과 비슷합니다. 표지 → 연도 속표지 → 펼침면마다 **왼쪽에 사진, 오른쪽에
+알림장 글**이 오도록 필요하면 빈 쪽을 끼워 넣습니다. 사진이 많은 날은 뒤에 사진 쪽이 더 붙습니다.
+화면이 좁으면 자동으로 한 쪽씩 넘기는 모드로 바뀝니다.
+
+## PDF 내보내기
+
+```bash
+kidscraw pdf --out 우리아이.pdf
+```
+
+A4 세로 한 쪽에 하루치가 들어갑니다. 글이 길면 다음 쪽으로 이어집니다.
+
+한글 폰트가 필요합니다. 시스템에서 나눔·Noto·맑은고딕 등을 자동으로 찾고, 없으면 알려줍니다.
+
+```bash
+sudo apt install fonts-nanum          # 우분투/데비안
+kidscraw pdf --font ~/Downloads/NanumGothic.ttf   # 폰트를 직접 지정
+```
+
+---
+
+## 설정 파일
+
+`config.toml` (`.gitignore` 에 들어 있습니다):
+
+```toml
+[auth]
+username = "키즈노트_아이디"
+# password = "..."       # 비워두면 환경변수 KIDSNOTE_PASSWORD 또는 실행 시 입력
+
+[storage]
+data_dir = "./data"
+
+[crawl]
+timezone = "Asia/Seoul"
+kinds = ["reports", "albums"]
+page_size = 30
+delay = 0.4              # 요청 사이 대기(초). 서버 부담을 줄입니다
+children = []            # 비우면 전체
+
+[book]
+photos_per_page = 4
+title = ""
+```
+
+환경변수 `KIDSNOTE_USERNAME` / `KIDSNOTE_PASSWORD` 가 파일 값보다 우선합니다.
+
+## 저장 구조
+
+```
+data/
+├── kidscraw.db          # 알림장 본문 + 서버 원본 JSON + 사진 메타
+├── media/777/2025-03/reports_1234_00.jpg
+├── session.json         # 로그인 쿠키 (0600)
+└── book/index.html      # 책 뷰어
+```
+
+핵심 설계 하나: **서버가 준 JSON을 통째로 DB에 보관합니다.** 키즈노트는 공개 API가 아니라서
+필드 이름이 바뀔 수 있는데, 원본이 남아 있으면 `kidscraw reparse` 로 재크롤링 없이 다시 해석할 수
+있습니다. 사진은 SHA-256으로 중복을 걸러 같은 사진을 두 번 저장하지 않습니다.
+
+---
+
+## 문제가 생기면
+
+**로그인이 안 돼요** — 키즈노트 웹(https://www.kidsnote.com)에서 같은 아이디로 로그인되는지
+먼저 확인하세요. 로그인 후 역할(엄마/아빠) 선택 화면이 뜬다면 `config.toml` 에
+`role = "father"` (또는 `"mother"`)를 추가하세요.
+
+**글은 받아지는데 사진이 비어요** — `kidscraw probe reports` 로 서버 원본 JSON을 확인하세요.
+사진 URL이 담긴 키 이름이 바뀌었을 수 있습니다. `kidscraw/models.py` 의 `_IMAGE_LIST_KEYS`
+목록에 키를 추가한 뒤 `kidscraw reparse` → `kidscraw sync` 하면 재크롤링 없이 복구됩니다.
+
+**세션이 만료됐대요** — `kidscraw login` 을 다시 실행하세요.
+
+**사진 몇 장이 실패했어요** — `kidscraw sync` 를 한 번 더 돌리면 실패한 것만 재시도합니다.
+
+## 개발
+
+```bash
+pip install -e ".[dev,pdf]"
+pytest            # 네트워크 없이 도는 53개 테스트
+```
+
+`tests/` 는 가짜 클라이언트로 로그인·페이지네이션·증분 수집·사진 중복 제거·조판·PDF 생성을
+전부 오프라인에서 검증합니다.
+
+## 참고
+
+- 키즈노트가 공개한 API가 아니라 웹에서 쓰는 내부 엔드포인트를 이용합니다. 서비스가 바뀌면
+  동작하지 않을 수 있습니다.
+- **본인 계정으로 본인 아이의 기록만** 내려받는 용도입니다. 받은 사진에는 다른 아이가 함께 찍혀
+  있을 수 있으니 외부에 공유하지 마세요.
+- `delay` 를 0으로 낮추지 마세요. 서버에 부담을 줍니다.
+
+MIT License.

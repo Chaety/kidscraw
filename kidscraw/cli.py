@@ -1,0 +1,404 @@
+"""kidscraw 명령줄 인터페이스."""
+
+from __future__ import annotations
+
+import argparse
+import json
+import logging
+import shutil
+import sys
+import webbrowser
+from pathlib import Path
+
+from kidscraw import __version__
+from kidscraw.client import AuthError, KidsnoteClient, KidsnoteError
+from kidscraw.config import Config, ConfigError, load_config
+from kidscraw.storage import Storage
+
+log = logging.getLogger("kidscraw")
+
+
+# ----------------------------------------------------------------------
+# 공통 헬퍼
+# ----------------------------------------------------------------------
+
+
+def make_client(cfg: Config, *, login: bool = True, force_login: bool = False) -> KidsnoteClient:
+    """저장된 세션을 먼저 써보고, 안 되면 로그인한다."""
+    client = KidsnoteClient(timezone=cfg.timezone, delay=cfg.delay)
+    if not force_login and client.load_session(cfg.session_path):
+        if client.is_authenticated():
+            return client
+        print("저장된 세션이 만료되어 다시 로그인합니다.")
+        client = KidsnoteClient(timezone=cfg.timezone, delay=cfg.delay)
+
+    if not login:
+        raise AuthError("로그인이 필요합니다. `kidscraw login` 을 먼저 실행하세요.")
+
+    username, password = cfg.require_credentials()
+    client.login(username, password, role=cfg.role)
+    client.save_session(cfg.session_path)
+    print("로그인 성공. 세션을 저장했습니다.")
+    return client
+
+
+def open_store(cfg: Config) -> Storage:
+    cfg.ensure_dirs()
+    return Storage(cfg.db_path, cfg.media_dir)
+
+
+def parse_kinds(value: str | None, cfg: Config) -> list[str]:
+    if not value:
+        return list(cfg.kinds)
+    return [item.strip() for item in value.split(",") if item.strip()]
+
+
+def human_bytes(n: int) -> str:
+    step = 1024.0
+    for unit in ("B", "KB", "MB", "GB"):
+        if n < step:
+            return f"{n:.0f}{unit}" if unit == "B" else f"{n:.1f}{unit}"
+        n /= step
+    return f"{n:.1f}TB"
+
+
+# ----------------------------------------------------------------------
+# 명령들
+# ----------------------------------------------------------------------
+
+
+def cmd_init(args: argparse.Namespace, cfg: Config) -> int:
+    target = Path(args.path or "config.toml")
+    if target.exists() and not args.force:
+        print(f"{target} 이 이미 있습니다. 덮어쓰려면 --force")
+        return 1
+    here = Path(__file__).resolve().parent
+    for candidate in (here / "assets" / "config.example.toml", here.parent / "config.example.toml"):
+        if candidate.is_file():
+            sample = candidate
+            break
+    else:
+        print("config.example.toml 을 찾을 수 없습니다.")
+        return 1
+    shutil.copyfile(sample, target)
+    try:
+        target.chmod(0o600)
+    except OSError:
+        pass
+    print(f"{target} 을 만들었습니다. 아이디/비밀번호를 채운 뒤 `kidscraw login` 을 실행하세요.")
+    return 0
+
+
+def cmd_login(args: argparse.Namespace, cfg: Config) -> int:
+    cfg.ensure_dirs()
+    client = make_client(cfg, force_login=True)
+    children = client.children()
+    if not children:
+        print("로그인은 됐지만 연결된 아이가 없습니다.")
+        return 1
+    print(f"연결된 아이 {len(children)}명:")
+    for raw in children:
+        print(f"  · {raw.get('name', '?')}  (id={raw.get('id')})")
+    return 0
+
+
+def cmd_children(args: argparse.Namespace, cfg: Config) -> int:
+    with open_store(cfg) as store:
+        if args.remote:
+            client = make_client(cfg)
+            from kidscraw.sync import sync_children
+
+            sync_children(client, store)
+        children = store.get_children()
+        if not children:
+            print("아직 아이 정보가 없습니다. `kidscraw children --remote` 또는 `kidscraw sync` 를 실행하세요.")
+            return 1
+        for child in children:
+            extras = " · ".join(filter(None, [child.center_name, child.class_name]))
+            print(f"{child.id}\t{child.name}\t{extras}")
+    return 0
+
+
+def cmd_sync(args: argparse.Namespace, cfg: Config) -> int:
+    from kidscraw.sync import run_sync
+
+    kinds = parse_kinds(args.kinds, cfg)
+    children = [args.child] if args.child else list(cfg.children)
+
+    with open_store(cfg) as store:
+        client = make_client(cfg)
+        result = run_sync(
+            client,
+            store,
+            kinds=kinds,
+            children=children,
+            page_size=cfg.page_size,
+            full=args.full,
+            since=args.since,
+            skip_media=args.no_media,
+        )
+
+    print("\n─ 수집 결과 ─────────────────────────────")
+    print(f"  새 글      {result.new_entries}")
+    print(f"  수정 반영  {result.updated_entries}")
+    print(f"  그대로     {result.seen_entries}")
+    print(f"  사진 저장  {result.media_done} (중복 건너뜀 {result.media_skipped})")
+    if result.media_failed:
+        print(f"  사진 실패  {result.media_failed}  → 다시 `kidscraw sync` 하면 재시도합니다")
+    if result.errors:
+        print("  경고:")
+        for message in result.errors:
+            print(f"    - {message}")
+    if not args.full and not result.reached_beginning:
+        print("\n  과거 글까지 전부 받으려면: kidscraw sync --full")
+    return 0
+
+
+def cmd_book(args: argparse.Namespace, cfg: Config) -> int:
+    from kidscraw.book import build_book
+
+    out_dir = Path(args.out) if args.out else cfg.book_dir
+    with open_store(cfg) as store:
+        result = build_book(
+            store,
+            out_dir,
+            child_id=args.child,
+            kinds=parse_kinds(args.kinds, cfg),
+            since=args.since,
+            until=args.until,
+            photos_per_page=args.photos_per_page or cfg.photos_per_page,
+            title=args.title or cfg.book_title,
+        )
+
+    print(f"책을 만들었습니다: {result.output}")
+    print(f"  글 {result.entries}편 · 사진 {result.photos}장 · 총 {result.pages}쪽")
+    if result.missing_media:
+        print(f"  아직 못 받은 사진 {result.missing_media}장 → `kidscraw sync` 로 마저 받으세요")
+    if args.open:
+        webbrowser.open(result.output.resolve().as_uri())
+    return 0
+
+
+def cmd_pdf(args: argparse.Namespace, cfg: Config) -> int:
+    from kidscraw.pdf import PdfError, build_pdf
+
+    out_path = Path(args.out) if args.out else cfg.data_dir / "kidscraw.pdf"
+    with open_store(cfg) as store:
+        try:
+            result = build_pdf(
+                store,
+                out_path,
+                child_id=args.child,
+                kinds=parse_kinds(args.kinds, cfg),
+                since=args.since,
+                until=args.until,
+                photos_per_page=args.photos_per_page or cfg.photos_per_page,
+                title=args.title or cfg.book_title,
+                font_path=args.font,
+                page_size=args.page_size,
+            )
+        except PdfError as exc:
+            print(f"오류: {exc}", file=sys.stderr)
+            return 1
+
+    print(f"PDF를 만들었습니다: {result.output}")
+    print(f"  글 {result.entries}편 · 사진 {result.photos}장 · {result.pages}쪽")
+    return 0
+
+
+def cmd_serve(args: argparse.Namespace, cfg: Config) -> int:
+    import functools
+    import http.server
+    import socketserver
+
+    root = cfg.data_dir
+    index = cfg.book_dir / "index.html"
+    if not index.is_file():
+        print("책이 아직 없습니다. `kidscraw book` 을 먼저 실행하세요.")
+        return 1
+
+    handler = functools.partial(http.server.SimpleHTTPRequestHandler, directory=str(root))
+    with socketserver.TCPServer(("127.0.0.1", args.port), handler) as httpd:
+        url = f"http://127.0.0.1:{args.port}/{cfg.book_dir.name}/"
+        print(f"{url} 에서 열립니다. 종료는 Ctrl+C")
+        if args.open:
+            webbrowser.open(url)
+        try:
+            httpd.serve_forever()
+        except KeyboardInterrupt:
+            print("\n종료했습니다.")
+    return 0
+
+
+def cmd_stats(args: argparse.Namespace, cfg: Config) -> int:
+    with open_store(cfg) as store:
+        stats = store.stats()
+        print(f"데이터 폴더: {cfg.data_dir}")
+        print(f"아이: {stats['children']}명")
+        for kind, info in sorted(stats["entries"].items()):
+            span = f"{info['first']} ~ {info['last']}" if info["first"] else "-"
+            print(f"  {kind:<8} {info['count']:>5}편   {span}")
+        for status, info in sorted(stats["media"].items()):
+            print(f"  사진({status})  {info['count']:>5}개  {human_bytes(info['bytes'] or 0)}")
+        for child in store.get_children():
+            for kind in ("reports", "albums"):
+                state = store.get_sync_state(child.id, kind)
+                if state:
+                    done = "처음까지 받음" if state["complete"] else "일부만 받음"
+                    print(f"  [{child.name}/{kind}] {done}, 마지막 실행 {state['last_run']}")
+    return 0
+
+
+def cmd_probe(args: argparse.Namespace, cfg: Config) -> int:
+    """서버가 실제로 주는 원본 JSON을 눈으로 확인한다 (필드명 검증용)."""
+    client = make_client(cfg)
+    if args.what == "me":
+        print(json.dumps(client.me(), ensure_ascii=False, indent=2)[: args.chars])
+        return 0
+
+    children = client.children()
+    if not children:
+        print("아이가 없습니다.")
+        return 1
+    child_id = args.child or str(children[0].get("id"))
+    for index, raw in enumerate(client.iter_entries(child_id, args.what, page_size=5)):
+        print(json.dumps(raw, ensure_ascii=False, indent=2)[: args.chars])
+        if index + 1 >= args.count:
+            break
+    return 0
+
+
+def cmd_reparse(args: argparse.Namespace, cfg: Config) -> int:
+    """저장된 원본 JSON으로 본문/첨부를 다시 파싱한다 (재크롤링 없이)."""
+    from kidscraw.models import normalize_entry
+
+    with open_store(cfg) as store:
+        rows = store.conn.execute("SELECT uid, kind, child_id, raw FROM entries").fetchall()
+        changed = 0
+        for row in rows:
+            try:
+                raw = json.loads(row["raw"] or "{}")
+            except ValueError:
+                continue
+            if not raw:
+                continue
+            entry = normalize_entry(row["kind"], row["child_id"], raw)
+            if store.upsert_entry(entry):
+                changed += 1
+        store.conn.commit()
+    print(f"{len(rows)}편 중 {changed}편을 다시 파싱했습니다.")
+    print("사진이 새로 발견됐다면 `kidscraw sync --no-media` 없이 한 번 더 sync 하세요.")
+    return 0
+
+
+# ----------------------------------------------------------------------
+# 파서
+# ----------------------------------------------------------------------
+
+
+def build_parser() -> argparse.ArgumentParser:
+    parser = argparse.ArgumentParser(
+        prog="kidscraw",
+        description="키즈노트 알림장/앨범을 내 PC에 모아 책처럼 넘겨봅니다.",
+    )
+    parser.add_argument("--version", action="version", version=f"kidscraw {__version__}")
+    parser.add_argument("-c", "--config", help="설정 파일 경로 (기본: ./config.toml)")
+    parser.add_argument("--data-dir", help="데이터 폴더 (설정 파일보다 우선)")
+    parser.add_argument("-v", "--verbose", action="store_true", help="자세한 로그")
+
+    sub = parser.add_subparsers(dest="command", required=True)
+
+    p = sub.add_parser("init", help="설정 파일 만들기")
+    p.add_argument("path", nargs="?", help="만들 경로 (기본: ./config.toml)")
+    p.add_argument("--force", action="store_true")
+    p.set_defaults(func=cmd_init)
+
+    p = sub.add_parser("login", help="로그인하고 세션 저장")
+    p.set_defaults(func=cmd_login)
+
+    p = sub.add_parser("children", help="아이 목록 보기")
+    p.add_argument("--remote", action="store_true", help="서버에서 새로 받아오기")
+    p.set_defaults(func=cmd_children)
+
+    p = sub.add_parser("sync", help="알림장/앨범/사진 수집")
+    p.add_argument("--full", action="store_true", help="첫 글까지 전부 (기본은 새 글만)")
+    p.add_argument("--child", help="특정 아이 ID만")
+    p.add_argument("--kinds", help="reports,albums 처럼 지정")
+    p.add_argument("--since", help="이 날짜 이후만 (YYYY-MM-DD)")
+    p.add_argument("--no-media", action="store_true", help="사진은 받지 않고 글만")
+    p.set_defaults(func=cmd_sync)
+
+    p = sub.add_parser("book", help="책 뷰어(HTML) 만들기")
+    p.add_argument("--out", help="출력 폴더 (기본: <데이터폴더>/book)")
+    p.add_argument("--child", help="특정 아이 ID만")
+    p.add_argument("--kinds", help="reports,albums")
+    p.add_argument("--since", help="YYYY-MM-DD")
+    p.add_argument("--until", help="YYYY-MM-DD")
+    p.add_argument("--photos-per-page", type=int, help="한 쪽에 넣을 사진 수")
+    p.add_argument("--title", help="책 제목")
+    p.add_argument("--open", action="store_true", help="만든 뒤 브라우저로 열기")
+    p.set_defaults(func=cmd_book)
+
+    p = sub.add_parser("pdf", help="인쇄용 PDF 만들기")
+    p.add_argument("--out", help="출력 파일 (기본: <데이터폴더>/kidscraw.pdf)")
+    p.add_argument("--child", help="특정 아이 ID만")
+    p.add_argument("--kinds", help="reports,albums")
+    p.add_argument("--since", help="YYYY-MM-DD")
+    p.add_argument("--until", help="YYYY-MM-DD")
+    p.add_argument("--photos-per-page", type=int)
+    p.add_argument("--title", help="책 제목")
+    p.add_argument("--font", help="한글 TTF 폰트 경로")
+    p.add_argument("--page-size", default="A4", choices=["A4", "LETTER"])
+    p.set_defaults(func=cmd_pdf)
+
+    p = sub.add_parser("serve", help="책을 로컬 웹서버로 열기")
+    p.add_argument("--port", type=int, default=8765)
+    p.add_argument("--open", action="store_true")
+    p.set_defaults(func=cmd_serve)
+
+    p = sub.add_parser("stats", help="지금까지 모은 현황")
+    p.set_defaults(func=cmd_stats)
+
+    p = sub.add_parser("probe", help="서버 원본 JSON 확인 (필드 검증용)")
+    p.add_argument("what", nargs="?", default="reports", choices=["me", "reports", "albums", "notices"])
+    p.add_argument("--child", help="아이 ID")
+    p.add_argument("--count", type=int, default=1, help="출력할 개수")
+    p.add_argument("--chars", type=int, default=4000, help="항목당 최대 글자 수")
+    p.set_defaults(func=cmd_probe)
+
+    p = sub.add_parser("reparse", help="저장된 원본 JSON으로 다시 파싱")
+    p.set_defaults(func=cmd_reparse)
+
+    return parser
+
+
+def main(argv: list[str] | None = None) -> int:
+    parser = build_parser()
+    args = parser.parse_args(argv)
+
+    logging.basicConfig(
+        level=logging.DEBUG if args.verbose else logging.WARNING,
+        format="%(levelname)s %(name)s: %(message)s",
+    )
+
+    try:
+        cfg = load_config(args.config, data_dir=args.data_dir)
+    except ConfigError as exc:
+        print(f"설정 오류: {exc}", file=sys.stderr)
+        return 2
+
+    try:
+        return args.func(args, cfg)
+    except AuthError as exc:
+        print(f"인증 오류: {exc}", file=sys.stderr)
+        return 3
+    except (KidsnoteError, ConfigError) as exc:
+        print(f"오류: {exc}", file=sys.stderr)
+        return 1
+    except KeyboardInterrupt:
+        print("\n중단했습니다. 다시 실행하면 이어서 받습니다.")
+        return 130
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

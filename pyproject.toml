@@ -1,0 +1,31 @@
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "kidscraw"
+version = "0.1.0"
+description = "키즈노트 알림장/앨범을 내 PC에 모아 책처럼 넘겨보는 도구"
+readme = "README.md"
+requires-python = ">=3.11"
+license = { text = "MIT" }
+dependencies = [
+    "requests>=2.31",
+    "pillow>=10.0",
+]
+
+[project.optional-dependencies]
+pdf = ["reportlab>=4.0"]
+dev = ["pytest>=8.0"]
+
+[project.scripts]
+kidscraw = "kidscraw.cli:main"
+
+[tool.setuptools.packages.find]
+include = ["kidscraw*"]
+
+[tool.setuptools.package-data]
+kidscraw = ["assets/*"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]

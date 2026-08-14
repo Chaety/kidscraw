@@ -1,0 +1,390 @@
+"""키즈노트 웹 클라이언트.
+
+키즈노트 안드로이드 앱과 웹(www.kidsnote.com)은 같은 백엔드를 씁니다.
+웹에 로그인하면 Django 세션 쿠키가 생기고, 그 쿠키로 앱이 쓰는 것과 동일한
+JSON API(/api/v1_2/...)를 호출할 수 있습니다. 이 모듈은 그 과정을 담당합니다.
+
+설계 원칙: **서버 응답의 필드명을 믿지 않는다.**
+키즈노트는 공개 API가 아니라서 필드가 바뀔 수 있습니다. 그래서 이 클라이언트는
+원본 JSON을 그대로 돌려주고, 정규화(models.py)는 여러 키 후보를 시도합니다.
+"""
+
+from __future__ import annotations
+
+import json
+import logging
+import re
+import time
+from collections.abc import Iterator
+from pathlib import Path
+from typing import Any
+
+import requests
+
+log = logging.getLogger(__name__)
+
+BASE_URL = "https://www.kidsnote.com"
+LOGIN_PAGE_URLS = (f"{BASE_URL}/kr/login", f"{BASE_URL}/login/", f"{BASE_URL}/login")
+LOGIN_POST_URL = f"{BASE_URL}/login/"
+ROLE_POST_URL = f"{BASE_URL}/accounts/role/name/"
+
+# 아이 목록/내 정보를 주는 엔드포인트 후보. 위에서부터 시도한다.
+ME_URL_CANDIDATES = (
+    f"{BASE_URL}/api/v1/me/info/",
+    f"{BASE_URL}/api/v1/me/info",
+    f"{BASE_URL}/api/v1_2/me/info/",
+    f"{BASE_URL}/api/v1/me/",
+)
+
+# 종류별 목록 엔드포인트 템플릿. {child} 자리에 아이 ID가 들어간다.
+KIND_PATHS = {
+    "reports": "/api/v1_2/children/{child}/reports/",
+    "albums": "/api/v1_2/children/{child}/albums/",
+    "notices": "/api/v1_2/children/{child}/notices/",
+}
+
+USER_AGENT = (
+    "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 "
+    "(KHTML, like Gecko) Chrome/125.0.0.0 Safari/537.36"
+)
+
+
+class KidsnoteError(Exception):
+    """키즈노트 통신 중 발생한 일반 오류."""
+
+
+class AuthError(KidsnoteError):
+    """로그인이 안 되었거나 세션이 만료된 상태."""
+
+
+class KidsnoteClient:
+    def __init__(
+        self,
+        *,
+        timezone: str = "Asia/Seoul",
+        timeout: float = 30.0,
+        delay: float = 0.4,
+        session: requests.Session | None = None,
+    ) -> None:
+        self.timezone = timezone
+        self.timeout = timeout
+        self.delay = delay
+        self.session = session or requests.Session()
+        self.session.headers.update(
+            {
+                "User-Agent": USER_AGENT,
+                "Accept-Language": "ko-KR,ko;q=0.9,en;q=0.8",
+            }
+        )
+        self._last_request = 0.0
+
+    # ------------------------------------------------------------------
+    # 저수준 요청
+    # ------------------------------------------------------------------
+
+    def _throttle(self) -> None:
+        if self.delay <= 0:
+            return
+        elapsed = time.monotonic() - self._last_request
+        if elapsed < self.delay:
+            time.sleep(self.delay - elapsed)
+
+    def _request(self, method: str, url: str, **kwargs: Any) -> requests.Response:
+        self._throttle()
+        kwargs.setdefault("timeout", self.timeout)
+        try:
+            resp = self.session.request(method, url, **kwargs)
+        except requests.RequestException as exc:  # 네트워크 오류
+            raise KidsnoteError(f"{method} {url} 실패: {exc}") from exc
+        finally:
+            self._last_request = time.monotonic()
+        return resp
+
+    def get_json(self, url: str, params: dict[str, Any] | None = None) -> Any:
+        """JSON을 받아온다. 로그인 페이지 HTML이 오면 AuthError."""
+        resp = self._request("GET", url, params=params, headers={"Accept": "application/json"})
+        if resp.status_code in (401, 403):
+            raise AuthError(f"인증 실패 ({resp.status_code}): {url}")
+        if resp.status_code == 404:
+            raise KidsnoteError(f"엔드포인트를 찾을 수 없습니다 (404): {url}")
+        resp.raise_for_status()
+
+        ctype = resp.headers.get("Content-Type", "")
+        if "json" not in ctype.lower():
+            # 세션이 끊기면 로그인 페이지 HTML로 리다이렉트된다.
+            if "login" in resp.url or "<html" in resp.text[:400].lower():
+                raise AuthError(
+                    "세션이 만료된 것 같습니다. `kidscraw login` 으로 다시 로그인하세요."
+                )
+            raise KidsnoteError(f"JSON이 아닌 응답: {url} ({ctype})")
+        try:
+            return resp.json()
+        except ValueError as exc:
+            raise KidsnoteError(f"JSON 파싱 실패: {url}") from exc
+
+    # ------------------------------------------------------------------
+    # 로그인
+    # ------------------------------------------------------------------
+
+    def _csrf_token(self) -> str | None:
+        return self.session.cookies.get("csrftoken")
+
+    def _load_login_page(self) -> str:
+        last_error: Exception | None = None
+        for url in LOGIN_PAGE_URLS:
+            try:
+                resp = self._request("GET", url)
+            except KidsnoteError as exc:
+                last_error = exc
+                continue
+            if resp.ok and "<html" in resp.text[:2000].lower():
+                return resp.text
+            last_error = KidsnoteError(f"{url} → HTTP {resp.status_code}")
+        raise KidsnoteError(f"로그인 페이지를 열 수 없습니다: {last_error}")
+
+    def login(self, username: str, password: str, *, role: str | None = None) -> None:
+        html = self._load_login_page()
+        token = _extract_csrf(html) or self._csrf_token()
+        if not token:
+            raise KidsnoteError(
+                "로그인 페이지에서 CSRF 토큰을 찾지 못했습니다. "
+                "키즈노트 웹 로그인 방식이 바뀌었을 수 있습니다."
+            )
+
+        payload = {
+            "csrfmiddlewaretoken": token,
+            "username": username,
+            "password": password,
+        }
+        resp = self._request(
+            "POST",
+            LOGIN_POST_URL,
+            data=payload,
+            headers={"Referer": LOGIN_PAGE_URLS[0], "Origin": BASE_URL},
+            allow_redirects=True,
+        )
+        if not resp.ok:
+            raise AuthError(f"로그인 요청 실패 (HTTP {resp.status_code})")
+
+        # 로그인 실패 시 다시 로그인 폼이 내려온다.
+        body = resp.text
+        if "csrfmiddlewaretoken" in body and _looks_like_login_form(body):
+            reason = _extract_error_message(body)
+            raise AuthError(f"아이디 또는 비밀번호가 올바르지 않습니다. {reason}".strip())
+
+        # 일부 계정은 로그인 직후 '역할(엄마/아빠)' 선택 화면을 거친다.
+        if role and ("/accounts/role" in resp.url or "role" in body[:5000]):
+            self._select_role(role, resp.text)
+
+        if not self.is_authenticated():
+            raise AuthError(
+                "로그인은 된 것 같지만 API 접근이 안 됩니다. "
+                "키즈노트 웹에서 추가 인증(역할 선택 등)이 필요한지 확인하세요."
+            )
+
+    def _select_role(self, nickname: str, page_html: str) -> None:
+        token = _extract_csrf(page_html) or self._csrf_token()
+        self._request(
+            "POST",
+            ROLE_POST_URL,
+            data={"csrfmiddlewaretoken": token, "nickname": nickname, "next": "/"},
+            headers={"Referer": ROLE_POST_URL, "Origin": BASE_URL},
+            allow_redirects=True,
+        )
+
+    def is_authenticated(self) -> bool:
+        try:
+            self.me()
+        except (AuthError, KidsnoteError):
+            return False
+        return True
+
+    # ------------------------------------------------------------------
+    # 데이터
+    # ------------------------------------------------------------------
+
+    def me(self) -> dict[str, Any]:
+        """내 정보 + 아이 목록이 담긴 원본 JSON."""
+        if getattr(self, "_me_cache", None):
+            return self._me_cache  # type: ignore[return-value]
+
+        errors: list[str] = []
+        for url in ME_URL_CANDIDATES:
+            try:
+                data = self.get_json(url)
+            except AuthError:
+                raise
+            except KidsnoteError as exc:
+                errors.append(str(exc))
+                continue
+            if isinstance(data, dict) and _find_children(data) is not None:
+                self._me_cache = data
+                return data
+            errors.append(f"{url}: 아이 목록이 없는 응답")
+
+        raise KidsnoteError(
+            "내 정보/아이 목록을 가져오지 못했습니다.\n  - " + "\n  - ".join(errors)
+        )
+
+    def children(self) -> list[dict[str, Any]]:
+        """아이 원본 JSON 목록."""
+        children = _find_children(self.me())
+        return list(children or [])
+
+    def iter_entries(
+        self,
+        child_id: str,
+        kind: str = "reports",
+        *,
+        page_size: int = 30,
+        max_pages: int | None = None,
+    ) -> Iterator[dict[str, Any]]:
+        """알림장/앨범을 최신순으로 하나씩 내놓는다 (페이지네이션 자동 처리)."""
+        try:
+            path = KIND_PATHS[kind]
+        except KeyError:
+            raise KidsnoteError(f"지원하지 않는 종류: {kind}") from None
+
+        url: str | None = BASE_URL + path.format(child=child_id)
+        params: dict[str, Any] | None = {
+            "page_size": page_size,
+            "tz": self.timezone,
+            "child": child_id,
+        }
+        page = 0
+        while url:
+            data = self.get_json(url, params=params)
+            params = None  # `next` URL에 쿼리가 이미 들어 있다.
+            if not isinstance(data, dict):
+                raise KidsnoteError(f"예상과 다른 응답 형식: {type(data).__name__}")
+            results = data.get("results")
+            if results is None:
+                # 페이지네이션 없이 배열만 주는 경우도 방어
+                results = data.get("data") or []
+            for item in results:
+                if isinstance(item, dict):
+                    yield item
+            page += 1
+            if max_pages is not None and page >= max_pages:
+                return
+            url = data.get("next") or None
+
+    def count_entries(self, child_id: str, kind: str = "reports") -> int | None:
+        path = KIND_PATHS.get(kind)
+        if not path:
+            return None
+        data = self.get_json(
+            BASE_URL + path.format(child=child_id),
+            params={"page_size": 1, "tz": self.timezone, "child": child_id},
+        )
+        count = data.get("count") if isinstance(data, dict) else None
+        return int(count) if isinstance(count, int) else None
+
+    # ------------------------------------------------------------------
+    # 파일 다운로드
+    # ------------------------------------------------------------------
+
+    def download(self, url: str, dest: Path) -> int:
+        """이미지/동영상을 내려받아 dest 에 저장하고 바이트 수를 돌려준다."""
+        dest.parent.mkdir(parents=True, exist_ok=True)
+        tmp = dest.with_suffix(dest.suffix + ".part")
+        resp = self._request("GET", url, stream=True)
+        if resp.status_code == 403:
+            raise AuthError(f"파일 접근 거부(403): {url}")
+        resp.raise_for_status()
+        total = 0
+        with tmp.open("wb") as fh:
+            for chunk in resp.iter_content(chunk_size=64 * 1024):
+                if chunk:
+                    fh.write(chunk)
+                    total += len(chunk)
+        tmp.replace(dest)
+        return total
+
+    # ------------------------------------------------------------------
+    # 세션 저장/복원 (매번 로그인하지 않기 위해)
+    # ------------------------------------------------------------------
+
+    def save_session(self, path: Path) -> None:
+        path.parent.mkdir(parents=True, exist_ok=True)
+        cookies = [
+            {
+                "name": c.name,
+                "value": c.value,
+                "domain": c.domain,
+                "path": c.path,
+                "expires": c.expires,
+            }
+            for c in self.session.cookies
+        ]
+        path.write_text(json.dumps({"cookies": cookies}, ensure_ascii=False), encoding="utf-8")
+        try:
+            path.chmod(0o600)
+        except OSError:  # 윈도우 등
+            pass
+
+    def load_session(self, path: Path) -> bool:
+        if not path.is_file():
+            return False
+        try:
+            data = json.loads(path.read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            return False
+        for cookie in data.get("cookies", []):
+            self.session.cookies.set(
+                cookie["name"],
+                cookie["value"],
+                domain=cookie.get("domain") or "www.kidsnote.com",
+                path=cookie.get("path") or "/",
+            )
+        self._me_cache = None
+        return True
+
+
+# ----------------------------------------------------------------------
+# 파싱 헬퍼
+# ----------------------------------------------------------------------
+
+_CSRF_RE = re.compile(
+    r"name=[\"']csrfmiddlewaretoken[\"']\s+value=[\"']([^\"']+)[\"']"
+    r"|value=[\"']([^\"']+)[\"']\s+name=[\"']csrfmiddlewaretoken[\"']"
+)
+
+
+def _extract_csrf(html: str) -> str | None:
+    match = _CSRF_RE.search(html)
+    if not match:
+        return None
+    return match.group(1) or match.group(2)
+
+
+def _looks_like_login_form(html: str) -> bool:
+    lowered = html.lower()
+    return 'name="password"' in lowered or "name='password'" in lowered
+
+
+_ERROR_RE = re.compile(r'class="[^"]*(?:error|alert)[^"]*"[^>]*>\s*([^<]{2,120})', re.I)
+
+
+def _extract_error_message(html: str) -> str:
+    match = _ERROR_RE.search(html)
+    return match.group(1).strip() if match else ""
+
+
+def _find_children(payload: Any, _depth: int = 0) -> list[dict[str, Any]] | None:
+    """응답 어디에 있든 아이 목록을 찾아낸다.
+
+    키즈노트 응답 구조가 버전마다 조금씩 달라서, 'children' 비슷한 키를 재귀로 찾는다.
+    """
+    if _depth > 4 or not isinstance(payload, dict):
+        return None
+    for key in ("children", "childs", "child_list", "kids"):
+        value = payload.get(key)
+        if isinstance(value, list) and all(isinstance(v, dict) for v in value):
+            return value
+    for value in payload.values():
+        if isinstance(value, dict):
+            found = _find_children(value, _depth + 1)
+            if found is not None:
+                return found
+    return None
