@@ -618,3 +618,97 @@ def test_context_is_per_child():
     client = KidsnoteClient(session=FakeSession({}), delay=0)
     client.learn_child_context("1", {"center": 100, "cls": 200})
     assert "center" not in client._list_params("2", page_size=3)
+
+
+# ----------------------------------------------------------------------
+# 페이지 넘기기: next 는 URL 이 아니라 커서 토큰이다
+# ----------------------------------------------------------------------
+
+
+def test_cursor_token_is_sent_as_a_query_parameter():
+    """실전에서 터진 케이스: next 가 base64 커서 토큰으로 온다."""
+    token = "cD0yMDI2LTA3LTAyKzA2JTNBNDAlM0EyNi4zOTY2MTMlMkIwMCUzQTAw"
+    requests_seen: list[dict] = []
+
+    def handler(url, kwargs):
+        params = dict(kwargs.get("params") or {})
+        requests_seen.append(params)
+        if params.get("cursor") == token:
+            return make_response(
+                url=url, body=json.dumps({"next": None, "results": [{"id": 2}]})
+            )
+        return make_response(
+            url=url, body=json.dumps({"next": token, "results": [{"id": 1}]})
+        )
+
+    session = FakeSession({"/reports/": handler})
+    client = KidsnoteClient(session=session, delay=0)
+
+    ids = [item["id"] for item in client.iter_entries("777", "reports", page_size=20)]
+    assert ids == [1, 2]
+
+    second = requests_seen[-1]
+    assert second["cursor"] == token
+    assert second["page_size"] == 20        # 나머지 파라미터도 유지되어야 한다
+    assert second["tz"] == "Asia/Seoul"
+    assert second["child"] == "777"
+
+
+def test_absolute_next_url_is_still_supported():
+    page2 = f"{BASE_URL}/api/v1_2/children/777/reports/?page=2"
+    session = FakeSession(
+        {
+            "page=2": make_response(url=page2, body=json.dumps({"next": None, "results": [{"id": 2}]})),
+            "/reports/": make_response(
+                url=f"{BASE_URL}/api/v1_2/children/777/reports/",
+                body=json.dumps({"next": page2, "results": [{"id": 1}]}),
+            ),
+        }
+    )
+    client = KidsnoteClient(session=session, delay=0)
+    assert [i["id"] for i in client.iter_entries("777", "reports")] == [1, 2]
+
+
+def test_relative_next_path_is_supported():
+    session = FakeSession(
+        {
+            "cursor=abc": make_response(
+                url=f"{BASE_URL}/x", body=json.dumps({"next": None, "results": [{"id": 2}]})
+            ),
+            "/reports/": make_response(
+                url=f"{BASE_URL}/api/v1_2/children/777/reports/",
+                body=json.dumps(
+                    {"next": "/api/v1_2/children/777/reports/?cursor=abc", "results": [{"id": 1}]}
+                ),
+            ),
+        }
+    )
+    client = KidsnoteClient(session=session, delay=0)
+    assert [i["id"] for i in client.iter_entries("777", "reports")] == [1, 2]
+
+
+def test_repeating_cursor_does_not_loop_forever():
+    """서버가 같은 커서를 계속 주더라도 멈춰야 한다."""
+    calls = {"n": 0}
+
+    def handler(url, kwargs):
+        calls["n"] += 1
+        assert calls["n"] < 20, "무한 루프에 빠졌습니다"
+        return make_response(
+            url=url, body=json.dumps({"next": "SAME", "results": [{"id": calls["n"]}]})
+        )
+
+    client = KidsnoteClient(session=FakeSession({"/reports/": handler}), delay=0)
+    items = list(client.iter_entries("777", "reports"))
+    assert len(items) == 2  # 첫 페이지 + 커서로 한 번 더, 그다음 중단
+
+
+def test_next_request_forms():
+    from kidscraw.client import _next_request
+
+    base = f"{BASE_URL}/api/v1_2/children/777/reports/"
+    params = {"page_size": 30}
+
+    assert _next_request(base, params, "https://x/y") == ("https://x/y", None)
+    assert _next_request(base, params, "/a/b") == (f"{BASE_URL}/a/b", None)
+    assert _next_request(base, params, "TOKEN") == (base, {"page_size": 30, "cursor": "TOKEN"})

@@ -80,6 +80,9 @@ KIND_PATH_CANDIDATES = {
 }
 KIND_PATHS = {kind: paths[0] for kind, paths in KIND_PATH_CANDIDATES.items()}
 
+# 다음 페이지를 가리키는 커서를 담는 쿼리 파라미터 (Django REST 기본값)
+CURSOR_PARAM = "cursor"
+
 USER_AGENT = (
     "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 "
     "(KHTML, like Gecko) Chrome/125.0.0.0 Safari/537.36"
@@ -514,14 +517,19 @@ class KidsnoteClient:
         max_pages: int | None = None,
     ) -> Iterator[dict[str, Any]]:
         """알림장/앨범을 최신순으로 하나씩 내놓는다 (페이지네이션 자동 처리)."""
-        url: str | None = self.resolve_kind_url(child_id, kind)
-        params: dict[str, Any] | None = self._list_params(child_id, page_size=page_size)
+        base_url = self.resolve_kind_url(child_id, kind)
+        base_params = self._list_params(child_id, page_size=page_size)
+
+        url: str | None = base_url
+        params: dict[str, Any] | None = base_params
         page = 0
+        seen_cursors: set[str] = set()
+
         while url:
             data = self.get_json(url, params=params)
-            params = None  # `next` URL에 쿼리가 이미 들어 있다.
             if not isinstance(data, dict):
                 raise KidsnoteError(f"예상과 다른 응답 형식: {type(data).__name__}")
+
             results = data.get("results")
             if results is None:
                 # 페이지네이션 없이 배열만 주는 경우도 방어
@@ -529,10 +537,24 @@ class KidsnoteClient:
             for item in results:
                 if isinstance(item, dict):
                     yield item
+
             page += 1
             if max_pages is not None and page >= max_pages:
                 return
-            url = data.get("next") or None
+
+            nxt = data.get("next")
+            if not nxt or not isinstance(nxt, str):
+                return
+
+            url, params = _next_request(base_url, base_params, nxt)
+
+            # 서버가 같은 커서를 계속 주면 무한히 돈다. 한 번 본 커서면 멈춘다.
+            cursor = (params or {}).get(CURSOR_PARAM)
+            if cursor:
+                if cursor in seen_cursors:
+                    log.warning("같은 커서가 반복되어 %s 수집을 멈춥니다", kind)
+                    return
+                seen_cursors.add(cursor)
 
     def count_entries(self, child_id: str, kind: str = "reports") -> int | None:
         """응답의 count 값.
@@ -666,6 +688,29 @@ _ERROR_RE = re.compile(r'class="[^"]*(?:error|alert)[^"]*"[^>]*>\s*([^<]{2,120})
 def _extract_error_message(html: str) -> str:
     match = _ERROR_RE.search(html)
     return match.group(1).strip() if match else ""
+
+
+def _next_request(
+    base_url: str,
+    base_params: dict[str, Any],
+    nxt: str,
+) -> tuple[str, dict[str, Any] | None]:
+    """응답의 `next` 값을 다음 요청(주소, 파라미터)으로 바꾼다.
+
+    키즈노트는 전체 URL이 아니라 **커서 토큰만** 준다.
+      "next": "cD0yMDI2LTA3LTAyKzA2JTNBNDAlM0EyNi4z..."
+    이걸 그대로 요청하면 'No scheme supplied' 로 터진다. base64를 풀면
+    `p=2026-07-02 06:40:26+00:00` — Django REST 커서 페이지네이션 토큰이라
+    같은 주소에 ?cursor=<토큰> 으로 붙여야 한다.
+
+    다른 배포본이 전체 URL이나 절대 경로를 줄 수도 있어 셋 다 받아 준다.
+    """
+    value = nxt.strip()
+    if value.startswith(("http://", "https://")):
+        return value, None
+    if value.startswith("/"):
+        return BASE_URL + value, None
+    return base_url, {**base_params, CURSOR_PARAM: value}
 
 
 def _network_reason(exc: requests.RequestException, url: str) -> str:
