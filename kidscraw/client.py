@@ -26,6 +26,18 @@ log = logging.getLogger(__name__)
 
 BASE_URL = "https://www.kidsnote.com"
 
+# '추억보기'가 쓰는 별도 API 서버.
+#   https://kapi.kidsnote.com/v1_2/children/{id}/reports/?page_size=..&tz=..&child=..
+# www 쪽 목록은 현재 등록(어린이집·반)에 묶여 있어서 이전 학기·이전 어린이집
+# 기록이 아예 안 나온다. kapi 쪽은 아이의 전체 기록을 준다.
+# 세션 쿠키가 Domain=.kidsnote.com 이라 같은 로그인으로 그대로 통한다.
+KAPI_URL = "https://kapi.kidsnote.com"
+
+# 어느 등록(어린이집 다닌 기간)의 기록을 볼지. -1 = 전부.
+# 이 헤더가 없으면 서버가 현재 등록만 돌려줘서 이전 어린이집·학기 기록이
+# 통째로 빠진다. 웹의 '추억보기'가 바로 이 값을 쓴다.
+ENROLLMENT_ALL = "-1"
+
 # 현재 웹이 쓰는 로그인: JSON 본문을 POST 하면 sessionid 쿠키가 내려온다.
 #   POST /api/web/login/   Content-Type: application/json   → 200 + Set-Cookie: sessionid=...
 LOGIN_API_URL = f"{BASE_URL}/api/web/login/"
@@ -62,30 +74,30 @@ ME_URL_CANDIDATES = (
 
 # 종류별 목록 엔드포인트 후보. {child} 자리에 아이 ID가 들어간다.
 # 실제로 되는 것 하나를 찾아 기억해 두고 계속 쓴다.
+# kapi(추억보기)를 먼저 본다 — 전체 기록이 거기 있다.
 KIND_PATH_CANDIDATES = {
+    # API 버전이 종류마다 다르다. 알림장은 v1_2, 앨범은 v1_3 을 쓰는 것을 확인했다.
     "reports": (
+        KAPI_URL + "/v1_2/children/{child}/reports/",
+        KAPI_URL + "/v1_3/children/{child}/reports/",
+        KAPI_URL + "/v1/children/{child}/reports/",
         "/api/v1_2/children/{child}/reports/",
         "/api/web/children/{child}/reports/",
         "/api/v1/children/{child}/reports/",
     ),
     "albums": (
+        KAPI_URL + "/v1_3/children/{child}/albums/",
+        KAPI_URL + "/v1_2/children/{child}/albums/",
+        KAPI_URL + "/v1/children/{child}/albums/",
         "/api/v1_2/children/{child}/albums/",
         "/api/web/children/{child}/albums/",
         "/api/v1/children/{child}/albums/",
     ),
     "notices": (
+        KAPI_URL + "/v1_2/children/{child}/notices/",
+        KAPI_URL + "/v1_3/children/{child}/notices/",
         "/api/v1_2/children/{child}/notices/",
         "/api/web/children/{child}/notices/",
-    ),
-    # '추억보기' — 지난 어린이집·학기까지 포함한 전체 기록.
-    # 실제 주소를 몰라 후보를 늘어놓고 doctor 가 찔러 보게 한다.
-    "memories": (
-        "/api/v1_2/children/{child}/memories/",
-        "/api/v1/children/{child}/memories/",
-        "/api/web/children/{child}/memories/",
-        "/api/v1_2/children/{child}/memory/",
-        "/api/v1_2/children/{child}/albums/memories/",
-        "/api/v1_2/children/{child}/reports/memories/",
     ),
 }
 KIND_PATHS = {kind: paths[0] for kind, paths in KIND_PATH_CANDIDATES.items()}
@@ -93,9 +105,9 @@ KIND_PATHS = {kind: paths[0] for kind, paths in KIND_PATH_CANDIDATES.items()}
 # 다음 페이지를 가리키는 커서를 담는 쿼리 파라미터 (Django REST 기본값)
 CURSOR_PARAM = "cursor"
 
-# 어린이집(center)·반(cls) 을 함께 보내야 결과가 나오는 종류.
-# 알림장에까지 보내면 '현재 반'으로 걸러져서 예전 기록이 잘려 나간다.
-KINDS_NEEDING_CONTEXT = {"albums"}
+# 어린이집(center)·반(cls) 을 함께 보내면 서버가 '지금 반'으로 걸러 버린다.
+# 추억보기(kapi)는 이 값 없이 아이의 전체 기록을 주므로 아무 데도 붙이지 않는다.
+KINDS_NEEDING_CONTEXT: set[str] = set()
 
 USER_AGENT = (
     "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 "
@@ -167,7 +179,19 @@ class KidsnoteClient:
 
     def get_json(self, url: str, params: dict[str, Any] | None = None) -> Any:
         """JSON을 받아온다. 로그인 페이지 HTML이 오면 AuthError."""
-        resp = self._request("GET", url, params=params, headers={"Accept": "application/json"})
+        # kapi 는 다른 출처라 Referer/Origin 을 보고 막는 경우가 있다.
+        resp = self._request(
+            "GET",
+            url,
+            params=params,
+            headers={
+                "Accept": "application/json, text/plain, */*",
+                "Referer": f"{BASE_URL}/",
+                "Origin": BASE_URL,
+                # 전체 기록을 달라는 표시. 빼면 지금 다니는 곳만 나온다.
+                "X-Enrollment": ENROLLMENT_ALL,
+            },
+        )
         if resp.status_code in (401, 403):
             raise AuthError(f"인증 실패 ({resp.status_code}): {url}")
         if resp.status_code == 404:
@@ -503,7 +527,8 @@ class KidsnoteClient:
 
         errors: list[str] = []
         for path in candidates:
-            url = BASE_URL + path.format(child=child_id)
+            template = path if path.startswith("http") else BASE_URL + path
+            url = template.format(child=child_id)
             try:
                 data = self.get_json(url, params=self._list_params(child_id, page_size=1, kind=kind))
             except AuthError:

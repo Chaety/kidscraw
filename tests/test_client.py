@@ -559,7 +559,7 @@ def test_network_error_is_still_a_kidsnote_error():
 
 
 # ----------------------------------------------------------------------
-# 앨범 목록은 center/cls 를 함께 보내야 나온다
+# 목록은 '추억보기' 서버(kapi)에서, 반·어린이집 필터 없이
 # ----------------------------------------------------------------------
 
 REPORT_WITH_CONTEXT = {
@@ -573,66 +573,75 @@ REPORT_WITH_CONTEXT = {
 }
 
 
-def test_learned_center_and_class_are_sent_with_later_requests():
-    seen: list[dict] = []
+def test_kapi_is_tried_first():
+    """www 쪽 목록은 현재 반에 묶여 있어 예전 기록이 안 나온다."""
+    from kidscraw.client import KAPI_URL
+
+    tried: list[str] = []
 
     def handler(url, kwargs):
-        seen.append(dict(kwargs.get("params") or {}))
+        tried.append(url)
         return make_response(
-            url=url, body=json.dumps({"count": 1, "next": None, "results": [REPORT_WITH_CONTEXT]})
+            url=url, body=json.dumps({"next": None, "results": [REPORT_WITH_CONTEXT]})
         )
 
-    session = FakeSession({"/children/5174226/": handler})
+    client = KidsnoteClient(session=FakeSession({"/reports/": handler}), delay=0)
+    resolved = client.resolve_kind_url("5174226", "reports")
+
+    assert resolved.startswith(KAPI_URL)
+    assert resolved == f"{KAPI_URL}/v1_2/children/5174226/reports/"
+
+
+def test_requests_ask_for_every_enrollment():
+    """x-enrollment: -1 이 없으면 지금 다니는 어린이집 기록만 돌아온다."""
+    from kidscraw.client import ENROLLMENT_ALL
+
+    session = FakeSession(
+        {"/reports/": make_response(url="https://kapi.kidsnote.com/x",
+                                    body=json.dumps({"next": None, "results": []}))}
+    )
     client = KidsnoteClient(session=session, delay=0)
+    list(client.iter_entries("5174226", "reports"))
 
-    first = list(client.iter_entries("5174226", "reports", page_size=5))
-    assert first
-    # 알림장을 보기 전에는 center/cls 를 모른다
-    assert "center" not in seen[0]
-
-    client.learn_child_context("5174226", first[0])
-    seen.clear()
-    list(client.iter_entries("5174226", "albums", page_size=5))
-    seen = [s for s in seen if "center" in s] or seen
-
-    assert seen[0]["center"] == 51043
-    assert seen[0]["cls"] == 386170
-    assert seen[0]["child"] == "5174226"
+    for call in session.calls:
+        assert call[2]["headers"]["X-Enrollment"] == ENROLLMENT_ALL
 
 
-def test_learn_child_context_accepts_nested_ids():
+def test_requests_carry_a_referer_for_the_other_host():
+    session = FakeSession(
+        {"/reports/": make_response(url="https://kapi.kidsnote.com/x",
+                                    body=json.dumps({"next": None, "results": []}))}
+    )
+    client = KidsnoteClient(session=session, delay=0)
+    client.resolve_kind_url("777", "reports")
+
+    headers = session.calls[0][2]["headers"]
+    assert headers["Referer"] == f"{BASE_URL}/"
+    assert headers["Origin"] == BASE_URL
+
+
+def test_class_and_center_are_never_sent():
+    """cls/center_id 를 보내면 서버가 '지금 반'만 돌려준다."""
     client = KidsnoteClient(session=FakeSession({}), delay=0)
-    client.learn_child_context("7", {"center": {"id": 11}, "cls": {"id": 22}})
-    params = client._list_params("7", page_size=3, kind="albums")
-    assert params["center"] == 11
-    assert params["cls"] == 22
+    client.learn_child_context("5174226", REPORT_WITH_CONTEXT)
+
+    for kind in ("reports", "albums"):
+        params = client._list_params("5174226", page_size=30, kind=kind)
+        assert "cls" not in params, f"{kind} 요청에 반 필터가 붙었습니다"
+        assert "center" not in params, f"{kind} 요청에 어린이집 필터가 붙었습니다"
+        assert params["child"] == "5174226"
 
 
-def test_learn_child_context_ignores_junk():
-    client = KidsnoteClient(session=FakeSession({}), delay=0)
-    client.learn_child_context("7", {"center": None, "cls": "이름뿐"})
-    params = client._list_params("7", page_size=3, kind="albums")
-    assert "center" not in params
-    assert "cls" not in params
+def test_falls_back_to_www_when_kapi_is_unavailable():
+    from kidscraw.client import KAPI_URL
 
+    def handler(url, kwargs):
+        if url.startswith(KAPI_URL):
+            return make_response(url=url, status=404, body="{}")
+        return make_response(url=url, body=json.dumps({"next": None, "results": []}))
 
-def test_context_is_per_child():
-    client = KidsnoteClient(session=FakeSession({}), delay=0)
-    client.learn_child_context("1", {"center": 100, "cls": 200})
-    assert "center" not in client._list_params("2", page_size=3, kind="albums")
-
-
-def test_reports_are_never_filtered_by_class_or_center():
-    """알림장에 cls 를 보내면 '지금 반' 기록만 돌아와 과거가 잘려 나간다."""
-    client = KidsnoteClient(session=FakeSession({}), delay=0)
-    client.learn_child_context("7", {"center": 51043, "cls": 386170})
-
-    reports = client._list_params("7", page_size=30, kind="reports")
-    assert "center" not in reports
-    assert "cls" not in reports
-
-    albums = client._list_params("7", page_size=30, kind="albums")
-    assert albums["center"] == 51043 and albums["cls"] == 386170
+    client = KidsnoteClient(session=FakeSession({"/reports/": handler}), delay=0)
+    assert client.resolve_kind_url("777", "reports").startswith(BASE_URL)
 
 
 # ----------------------------------------------------------------------
@@ -727,3 +736,25 @@ def test_next_request_forms():
     assert _next_request(base, params, "https://x/y") == ("https://x/y", None)
     assert _next_request(base, params, "/a/b") == (f"{BASE_URL}/a/b", None)
     assert _next_request(base, params, "TOKEN") == (base, {"page_size": 30, "cursor": "TOKEN"})
+
+
+def test_albums_use_their_own_api_version():
+    """종류마다 API 버전이 다르다 — 알림장 v1_2, 앨범 v1_3."""
+    from kidscraw.client import KAPI_URL, KIND_PATH_CANDIDATES
+
+    assert KIND_PATH_CANDIDATES["albums"][0] == KAPI_URL + "/v1_3/children/{child}/albums/"
+    assert KIND_PATH_CANDIDATES["reports"][0] == KAPI_URL + "/v1_2/children/{child}/reports/"
+
+
+def test_album_resolution_picks_v1_3():
+    from kidscraw.client import KAPI_URL
+
+    def handler(url, kwargs):
+        if "/v1_3/" not in url:
+            return make_response(url=url, status=404, body="{}")
+        return make_response(url=url, body=json.dumps({"next": None, "results": []}))
+
+    client = KidsnoteClient(session=FakeSession({"/albums/": handler}), delay=0)
+    assert client.resolve_kind_url("5174226", "albums") == (
+        f"{KAPI_URL}/v1_3/children/5174226/albums/"
+    )
