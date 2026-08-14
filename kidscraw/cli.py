@@ -11,7 +11,7 @@ import webbrowser
 from pathlib import Path
 
 from kidscraw import __version__
-from kidscraw.client import AuthError, KidsnoteClient, KidsnoteError
+from kidscraw.client import AuthError, KidsnoteClient, KidsnoteError, NetworkError
 from kidscraw.config import Config, ConfigError, load_config
 from kidscraw.storage import Storage
 
@@ -62,6 +62,8 @@ def make_client(
     username, password = cfg.require_credentials()
     try:
         client.login(username, password, role=cfg.role)
+    except NetworkError:
+        raise  # 연결 문제에 로그인 방식 안내를 덧붙이면 원인을 가린다
     except (AuthError, KidsnoteError) as exc:
         raise type(exc)(f"{exc}\n{SOCIAL_LOGIN_HELP}") from exc
     client.save_session(cfg.session_path)
@@ -460,6 +462,9 @@ def main(argv: list[str] | None = None) -> int:
 
     try:
         return args.func(args, cfg)
+    except NetworkError as exc:
+        print(f"연결 오류: {exc}", file=sys.stderr)
+        return 4
     except AuthError as exc:
         print(f"인증 오류: {exc}", file=sys.stderr)
         return 3

@@ -15,6 +15,7 @@ import json
 import logging
 import re
 import time
+from urllib.parse import urlsplit
 from collections.abc import Iterator
 from pathlib import Path
 from typing import Any
@@ -93,6 +94,14 @@ class AuthError(KidsnoteError):
     """로그인이 안 되었거나 세션이 만료된 상태."""
 
 
+class NetworkError(KidsnoteError):
+    """서버에 닿지도 못한 상태 (연결 끊김, 프록시 차단, DNS 실패 등).
+
+    '주소가 틀렸다'와 '연결이 안 된다'는 원인이 전혀 다르므로 구분한다.
+    연결 문제일 때 엉뚱한 폴백을 타면 진짜 원인이 가려진다.
+    """
+
+
 class KidsnoteClient:
     def __init__(
         self,
@@ -132,8 +141,8 @@ class KidsnoteClient:
         kwargs.setdefault("timeout", self.timeout)
         try:
             resp = self.session.request(method, url, **kwargs)
-        except requests.RequestException as exc:  # 네트워크 오류
-            raise KidsnoteError(f"{method} {url} 실패: {exc}") from exc
+        except requests.RequestException as exc:
+            raise NetworkError(_network_reason(exc, url)) from exc
         finally:
             self._last_request = time.monotonic()
         return resp
@@ -184,8 +193,8 @@ class KidsnoteClient:
         """JSON API로 로그인하고, 막히면 예전 폼 방식으로 물러선다."""
         try:
             self._login_json(username, password)
-        except AuthError:
-            raise  # 자격증명 문제는 폼으로 재시도해도 소용없다
+        except (AuthError, NetworkError):
+            raise  # 자격증명 문제도, 연결 문제도 폼으로 재시도해서 될 일이 아니다
         except KidsnoteError as exc:
             log.info("JSON 로그인 실패(%s), 폼 로그인으로 재시도합니다", exc)
             self._login_form(username, password, role=role)
@@ -372,8 +381,11 @@ class KidsnoteClient:
             )
 
     def is_authenticated(self) -> bool:
+        """로그인된 상태인지. 연결 자체가 안 되면 '아니오'가 아니라 오류다."""
         try:
             return bool(self.children())
+        except NetworkError:
+            raise
         except (AuthError, KidsnoteError):
             return False
 
@@ -412,6 +424,8 @@ class KidsnoteClient:
         """
         try:
             children = _find_children(self.me())
+        except NetworkError:
+            raise  # 연결이 안 된 것을 '아이가 없다'로 만들면 안 된다
         except KidsnoteError:
             children = None
         if children:
@@ -428,6 +442,8 @@ class KidsnoteClient:
         for path in ("/", "/kr/", "/kr/reports/"):
             try:
                 resp = self._request("GET", BASE_URL + path)
+            except NetworkError:
+                raise
             except KidsnoteError:
                 continue
             if resp.ok and "<html" in resp.text[:2000].lower():
@@ -620,6 +636,30 @@ _ERROR_RE = re.compile(r'class="[^"]*(?:error|alert)[^"]*"[^>]*>\s*([^<]{2,120})
 def _extract_error_message(html: str) -> str:
     match = _ERROR_RE.search(html)
     return match.group(1).strip() if match else ""
+
+
+def _network_reason(exc: requests.RequestException, url: str) -> str:
+    """왜 못 닿았는지 사람 말로. 원인마다 해야 할 일이 다르다."""
+    host = urlsplit(url).netloc or url
+    text = str(exc)
+
+    if isinstance(exc, requests.exceptions.ProxyError) or "Tunnel connection failed" in text:
+        return (
+            f"{host} 에 연결하지 못했습니다 — 프록시가 막고 있습니다.\n"
+            "회사·학교 네트워크나 방화벽 뒤에 있다면 개인 네트워크에서 다시 시도해 보세요."
+        )
+    if isinstance(exc, requests.exceptions.SSLError):
+        return f"{host} 와의 보안 연결(TLS)에 실패했습니다. 백신·보안 프로그램이 가로채는지 확인해 주세요."
+    if isinstance(exc, requests.exceptions.ConnectTimeout):
+        return f"{host} 응답이 없습니다 (연결 시간 초과). 잠시 뒤 다시 시도해 주세요."
+    if isinstance(exc, requests.exceptions.ReadTimeout):
+        return f"{host} 가 응답을 끝내지 못했습니다 (읽기 시간 초과). 다시 시도해 주세요."
+    if isinstance(exc, requests.exceptions.ConnectionError):
+        return (
+            f"{host} 에 연결하지 못했습니다. 인터넷 연결과 "
+            "키즈노트 서비스 상태를 확인해 주세요."
+        )
+    return f"{host} 요청이 실패했습니다: {text[:200]}"
 
 
 def _api_message(resp: requests.Response) -> str:

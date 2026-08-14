@@ -236,7 +236,7 @@ data/
 
 ```bash
 pip install -e ".[dev,pdf]"
-pytest            # 네트워크 없이 도는 90개 테스트
+pytest            # 네트워크 없이 도는 94개 테스트
 ```
 
 `tests/` 는 가짜 클라이언트로 로그인·페이지네이션·증분 수집·사진 중복 제거·조판·PDF 생성을

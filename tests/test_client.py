@@ -499,3 +499,60 @@ def test_resolve_kind_url_reports_every_attempt():
     message = str(excinfo.value)
     assert "/api/v1_2/children/{child}/reports/" in message
     assert "/api/web/children/{child}/reports/" in message
+
+
+# ----------------------------------------------------------------------
+# 연결 실패는 '주소가 틀렸다'와 구분한다
+# ----------------------------------------------------------------------
+
+
+class FailingSession(FakeSession):
+    def __init__(self, exc: Exception):
+        super().__init__({})
+        self.exc = exc
+
+    def request(self, method, url, **kwargs):
+        self.calls.append((method, url, kwargs))
+        raise self.exc
+
+
+def test_proxy_block_is_reported_as_network_error():
+    from kidscraw.client import NetworkError
+
+    session = FailingSession(
+        requests.exceptions.ProxyError("Tunnel connection failed: 403 Forbidden")
+    )
+    client = KidsnoteClient(session=session, delay=0)
+
+    with pytest.raises(NetworkError, match="프록시가 막고 있습니다"):
+        client.login("01012345678", "secret")
+
+    # 연결이 안 되는데 폼 로그인으로 헛되이 재시도하지 않는다
+    assert all(call[1] == LOGIN_API_URL for call in session.calls)
+
+
+def test_connection_error_mentions_the_host():
+    from kidscraw.client import NetworkError
+
+    client = KidsnoteClient(
+        session=FailingSession(requests.exceptions.ConnectionError("nope")), delay=0
+    )
+    with pytest.raises(NetworkError, match="www.kidsnote.com 에 연결하지 못했습니다"):
+        client.login("01012345678", "secret")
+
+
+def test_timeout_is_distinguished():
+    from kidscraw.client import NetworkError
+
+    client = KidsnoteClient(
+        session=FailingSession(requests.exceptions.ConnectTimeout("slow")), delay=0
+    )
+    with pytest.raises(NetworkError, match="시간 초과"):
+        client.children()
+
+
+def test_network_error_is_still_a_kidsnote_error():
+    """기존 except KidsnoteError 처리 경로가 계속 동작해야 한다."""
+    from kidscraw.client import NetworkError
+
+    assert issubclass(NetworkError, KidsnoteError)
