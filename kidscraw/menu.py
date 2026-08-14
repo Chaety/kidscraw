@@ -122,9 +122,16 @@ def _login(cfg: Config) -> int:
     return _run(["login", "--cookie", value])
 
 
+REPO_URL = "https://github.com/Chaety/kidscraw.git"
+BRANCH = "claude/kiznote-album-book-app-xiyr95"
+
 ZIP_URL = (
     "https://github.com/Chaety/kidscraw/archive/refs/heads/"
     "claude/kiznote-album-book-app-xiyr95.zip"
+)
+ZIP_URLS = (
+    ZIP_URL,
+    f"https://codeload.github.com/Chaety/kidscraw/zip/refs/heads/{BRANCH}",
 )
 
 
@@ -151,14 +158,25 @@ def _update(cfg: Config) -> int:
 
     root = project_root()
 
-    if (root / ".git").is_dir() and shutil.which("git"):
+    has_git = shutil.which("git") is not None
+
+    if (root / ".git").is_dir() and has_git:
         print(f"  {root} 를 최신으로 맞추는 중...")
         pull = subprocess.run(["git", "pull"], cwd=root)
         if pull.returncode != 0:
             print("  업데이트에 실패했습니다. 위 메시지를 확인해 주세요.")
             return 1
-    else:
-        if _update_from_zip(root) != 0:
+    elif _update_from_zip(root) != 0:
+        # 비공개 저장소는 익명으로 받을 수 없다. git 으로 갈아타면
+        # 윈도우 자격 증명 관리자가 인증을 대신해 주므로 이후로는 잘 된다.
+        if not has_git:
+            print()
+            print("  git 을 설치하면 다음부터 자동으로 업데이트할 수 있습니다:")
+            print("    https://git-scm.com/download/win")
+            return 1
+        print()
+        print("  git 으로 받아 보겠습니다. (비공개 저장소라면 GitHub 로그인 창이 뜹니다)")
+        if _adopt_git(root) != 0:
             return 1
 
     print("  필요한 것들을 맞추는 중...")
@@ -181,13 +199,22 @@ def _update_from_zip(root: Path) -> int:
     import zipfile
 
     print("  최신 버전을 내려받는 중...")
-    try:
-        request = urllib.request.Request(ZIP_URL, headers={"User-Agent": "kidscraw"})
-        with urllib.request.urlopen(request, timeout=60) as response:
-            payload = response.read()
-    except (urllib.error.URLError, OSError, TimeoutError) as exc:
-        print(f"  내려받지 못했습니다: {exc}")
-        print(f"  브라우저로 직접 받아 덮어써 주세요:\n    {ZIP_URL}")
+    payload = None
+    last_error: Exception | None = None
+    for url in ZIP_URLS:
+        try:
+            request = urllib.request.Request(url, headers={"User-Agent": "kidscraw"})
+            with urllib.request.urlopen(request, timeout=60) as response:
+                payload = response.read()
+            break
+        except (urllib.error.URLError, OSError, TimeoutError) as exc:
+            last_error = exc
+
+    if payload is None:
+        print(f"  내려받지 못했습니다: {last_error}")
+        if "404" in str(last_error):
+            print("  저장소가 비공개라 익명으로는 받을 수 없습니다.")
+        print(f"  브라우저로 직접 받으실 수도 있습니다:\n    {ZIP_URL}")
         return 1
 
     with tempfile.TemporaryDirectory() as tmp:
@@ -216,6 +243,39 @@ def _update_from_zip(root: Path) -> int:
         print("    실행 중이라 덮어쓰지 못했으니, 이번만 ZIP 을 직접 받아")
         print("    kidscraw-windows.bat 파일만 덮어써 주세요:")
         print(f"    {ZIP_URL}")
+    return 0
+
+
+def _adopt_git(root: Path) -> int:
+    """ZIP 으로 받아 둔 폴더를 git 체크아웃으로 바꾼다.
+
+    한 번 해 두면 다음부터는 git pull 로 조용히 업데이트된다. 비공개
+    저장소라도 윈도우 자격 증명 관리자가 인증을 기억해 준다.
+    """
+    import shutil
+    import subprocess
+    import tempfile
+
+    with tempfile.TemporaryDirectory() as tmp:
+        clone = Path(tmp) / "kidscraw"
+        result = subprocess.run(
+            ["git", "clone", "--branch", BRANCH, "--depth", "1", REPO_URL, str(clone)]
+        )
+        if result.returncode != 0 or not (clone / "kidscraw" / "__init__.py").is_file():
+            print()
+            print("  git 으로도 받지 못했습니다.")
+            print("  GitHub 에 로그인한 브라우저로 ZIP 을 받아 덮어써 주세요:")
+            print(f"    {ZIP_URL}")
+            return 1
+
+        copied, launcher_changed = _overlay(clone, root)
+        if (clone / ".git").is_dir() and not (root / ".git").exists():
+            shutil.move(str(clone / ".git"), str(root / ".git"))
+
+    print(f"  파일 {copied}개를 갱신했습니다.")
+    print("  이제 이 폴더가 git 저장소라, 다음부터는 9번만 누르면 됩니다.")
+    if launcher_changed:
+        print("  ! 실행기(kidscraw-windows.bat) 는 실행 중이라 그대로 두었습니다.")
     return 0
 
 

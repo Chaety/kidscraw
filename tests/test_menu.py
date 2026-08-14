@@ -381,3 +381,111 @@ def test_bad_split_choice_does_nothing(monkeypatch, cfg, recorded):
     feed(monkeypatch, ["A", "9", "", "0"])
     menu.run_menu(cfg)
     assert recorded == []
+
+
+# ----------------------------------------------------------------------
+# 비공개 저장소 — ZIP 이 막히면 git 으로 갈아탄다
+# ----------------------------------------------------------------------
+
+
+def test_zip_update_tries_both_urls(monkeypatch, tmp_path):
+    root = tmp_path / "install"
+    (root / "kidscraw").mkdir(parents=True)
+    tried: list[str] = []
+    payload = make_zip(NEW_TREE)
+
+    class Response:
+        def read(self): return payload
+        def __enter__(self): return self
+        def __exit__(self, *exc): return False
+
+    import urllib.error
+
+    def urlopen(request, *a, **kw):
+        url = request.full_url if hasattr(request, "full_url") else str(request)
+        tried.append(url)
+        if "codeload" not in url:
+            raise urllib.error.HTTPError(url, 404, "Not Found", {}, None)
+        return Response()
+
+    monkeypatch.setattr("urllib.request.urlopen", urlopen)
+    assert menu._update_from_zip(root) == 0
+    assert len(tried) == 2 and "codeload" in tried[1]
+
+
+def test_private_repo_message_is_specific(monkeypatch, tmp_path, capsys):
+    import urllib.error
+
+    def boom(request, *a, **kw):
+        url = request.full_url if hasattr(request, "full_url") else str(request)
+        raise urllib.error.HTTPError(url, 404, "Not Found", {}, None)
+
+    monkeypatch.setattr("urllib.request.urlopen", boom)
+    root = tmp_path / "install"
+    root.mkdir()
+
+    assert menu._update_from_zip(root) == 1
+    assert "비공개" in capsys.readouterr().out
+
+
+def test_update_falls_back_to_git_clone(monkeypatch, cfg, tmp_path, capsys):
+    """ZIP 이 404 여도 git 이 있으면 그쪽으로 받아 폴더를 git 저장소로 바꾼다."""
+    root = tmp_path / "install"
+    (root / "kidscraw").mkdir(parents=True)
+    monkeypatch.setattr(menu, "project_root", lambda: root)
+    monkeypatch.setattr("shutil.which", lambda name: "/usr/bin/git")
+    monkeypatch.setattr(menu, "_update_from_zip", lambda r: 1)
+
+    adopted: list[Path] = []
+    monkeypatch.setattr(menu, "_adopt_git", lambda r: adopted.append(r) or 0)
+    monkeypatch.setattr(
+        "subprocess.run", lambda cmd, **kw: type("R", (), {"returncode": 0})()
+    )
+
+    assert menu._update(cfg) == 0
+    assert adopted == [root]
+    assert "git 으로 받아" in capsys.readouterr().out
+
+
+def test_update_without_git_points_to_the_installer(monkeypatch, cfg, tmp_path, capsys):
+    root = tmp_path / "install"
+    root.mkdir()
+    monkeypatch.setattr(menu, "project_root", lambda: root)
+    monkeypatch.setattr("shutil.which", lambda name: None)
+    monkeypatch.setattr(menu, "_update_from_zip", lambda r: 1)
+
+    assert menu._update(cfg) == 1
+    assert "git-scm.com" in capsys.readouterr().out
+
+
+def test_adopt_git_moves_the_repository_in(monkeypatch, tmp_path, capsys):
+    root = tmp_path / "install"
+    (root / "kidscraw").mkdir(parents=True)
+    (root / "data").mkdir()
+    (root / "data" / "keep.db").write_bytes(b"keep")
+
+    def fake_clone(cmd, **kw):
+        dest = Path(cmd[-1])
+        (dest / "kidscraw").mkdir(parents=True)
+        (dest / "kidscraw" / "__init__.py").write_bytes(b'__version__ = "9.9.9"\n')
+        (dest / ".git").mkdir()
+        (dest / ".git" / "config").write_bytes(b"[core]\n")
+        return type("R", (), {"returncode": 0})()
+
+    monkeypatch.setattr("subprocess.run", fake_clone)
+    assert menu._adopt_git(root) == 0
+
+    assert (root / ".git" / "config").is_file(), "git 저장소로 바뀌지 않았습니다"
+    assert (root / "kidscraw" / "__init__.py").read_bytes() == b'__version__ = "9.9.9"\n'
+    assert (root / "data" / "keep.db").read_bytes() == b"keep"
+    assert "다음부터는 9번만" in capsys.readouterr().out
+
+
+def test_adopt_git_reports_a_failed_clone(monkeypatch, tmp_path, capsys):
+    root = tmp_path / "install"
+    root.mkdir()
+    monkeypatch.setattr(
+        "subprocess.run", lambda cmd, **kw: type("R", (), {"returncode": 128})()
+    )
+    assert menu._adopt_git(root) == 1
+    assert menu.ZIP_URL in capsys.readouterr().out
