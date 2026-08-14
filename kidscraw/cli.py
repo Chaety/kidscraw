@@ -268,6 +268,31 @@ def cmd_probe(args: argparse.Namespace, cfg: Config) -> int:
     return 0
 
 
+def cmd_doctor(args: argparse.Namespace, cfg: Config) -> int:
+    """계정을 처음 붙일 때 무엇이 되고 무엇이 안 되는지 한 번에 확인한다."""
+    from kidscraw.doctor import format_report, run_doctor
+
+    cfg.ensure_dirs()
+    client = make_client(cfg)
+    diag = run_doctor(
+        client,
+        kinds=parse_kinds(args.kinds, cfg),
+        samples=args.samples,
+        show_values=args.show_values,
+    )
+    report = format_report(diag)
+    print(report)
+
+    if args.out:
+        out = Path(args.out)
+        out.write_text(report, encoding="utf-8")
+        print(f"\n진단 결과를 {out} 에 저장했습니다.")
+        if not args.show_values:
+            print("아이 이름과 본문 내용은 가려져 있으니 그대로 공유하셔도 됩니다.")
+
+    return 1 if diag.problems else 0
+
+
 def cmd_reparse(args: argparse.Namespace, cfg: Config) -> int:
     """저장된 원본 JSON으로 본문/첨부를 다시 파싱한다 (재크롤링 없이)."""
     from kidscraw.models import normalize_entry
@@ -365,6 +390,17 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--count", type=int, default=1, help="출력할 개수")
     p.add_argument("--chars", type=int, default=4000, help="항목당 최대 글자 수")
     p.set_defaults(func=cmd_probe)
+
+    p = sub.add_parser("doctor", help="계정 연결 진단 (처음 붙일 때 여기부터)")
+    p.add_argument("--kinds", help="reports,albums")
+    p.add_argument("--samples", type=int, default=2, help="종류별로 살펴볼 글 수")
+    p.add_argument(
+        "--show-values",
+        action="store_true",
+        help="값까지 그대로 출력 (개인정보 포함 — 공유하지 마세요)",
+    )
+    p.add_argument("--out", help="진단 결과를 파일로 저장")
+    p.set_defaults(func=cmd_doctor)
 
     p = sub.add_parser("reparse", help="저장된 원본 JSON으로 다시 파싱")
     p.set_defaults(func=cmd_reparse)

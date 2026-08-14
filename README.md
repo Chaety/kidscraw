@@ -32,12 +32,48 @@ pip install -e .          # PDF까지 쓰려면:  pip install -e ".[pdf]"
 ```bash
 kidscraw init                 # config.toml 만들기 → 아이디 입력
 kidscraw login                # 로그인하고 세션 저장, 아이 목록 확인
+kidscraw doctor               # ★ 수집 전에 무엇이 되고 안 되는지 확인
 kidscraw sync --full          # 첫 글부터 전부 수집 (처음 한 번만 오래 걸립니다)
 kidscraw book --open          # 책 뷰어를 만들고 브라우저로 열기
 kidscraw pdf --out 우리아이.pdf  # 인쇄용 PDF
 ```
 
 그 다음부터는 `kidscraw sync` 만 실행하면 **새로 올라온 글만** 이어서 받습니다.
+
+> **본인 PC에서 실행하세요.** 키즈노트 비밀번호가 필요하고, 사진에는 다른 아이가 함께 찍혀
+> 있을 수 있습니다. 공용 서버나 임시 클라우드 환경에 계정을 붙이지 마세요.
+
+### `kidscraw doctor` — 계정을 처음 붙일 때
+
+키즈노트는 공개 API가 아니라서 필드 이름이 바뀔 수 있습니다. `doctor` 는 로그인부터 사진
+1장 실제 다운로드까지 한 번에 훑고, 어긋난 곳이 있으면 **어느 파일의 어느 목록에 무엇을
+추가하면 되는지**까지 알려줍니다.
+
+```
+[3] reports 목록
+  ✓ 서버에 총 412건
+      한 건의 키 8개: attached_images, author, cls, content, created, date_written, id, modified
+      ─ 주요 필드 모양 ─
+        attached_images: [1] {id, original, small}
+        content: str(34자)
+        date_written: date(10자)
+      ─ kidscraw 해석 결과 ─
+        id=1234  날짜=2025-03-04  본문=34자  사진=1장  작성자=있음
+  ✓ 사진 키 인식: attached_images
+        받게 될 주소: url(img.kidsnote.com.jpg)
+[4] 사진 다운로드
+  ✓ reports: 사진 1장 내려받기 성공 (2,481,053바이트, 원본 화질)
+
+═══ 전부 정상입니다 ═══
+```
+
+출력에는 **값이 아니라 모양만** 찍힙니다. 아이 이름은 `하○`, 본문은 `str(34자)`, 사진 주소는
+`url(호스트.확장자)` 로만 나오므로 그대로 복사해 공유해도 개인정보가 새지 않습니다.
+값까지 봐야 하면 `--show-values` 를 붙이세요 (그 출력은 공유하지 마세요).
+
+```bash
+kidscraw doctor --out 진단.txt     # 파일로 저장해서 공유
+```
 
 ---
 
@@ -47,6 +83,7 @@ kidscraw pdf --out 우리아이.pdf  # 인쇄용 PDF
 |---|---|
 | `kidscraw init` | 설정 파일(`config.toml`) 생성 |
 | `kidscraw login` | 로그인 후 세션 저장 (다음부터 비밀번호 입력 불필요) |
+| `kidscraw doctor` | 계정 연결 진단 (처음 붙일 때 여기부터) |
 | `kidscraw children` | 계정에 연결된 아이와 ID 확인 |
 | `kidscraw sync` | 새 글·사진 수집 (증분) |
 | `kidscraw sync --full` | 첫 글까지 전부 수집 |
@@ -166,9 +203,9 @@ data/
 먼저 확인하세요. 로그인 후 역할(엄마/아빠) 선택 화면이 뜬다면 `config.toml` 에
 `role = "father"` (또는 `"mother"`)를 추가하세요.
 
-**글은 받아지는데 사진이 비어요** — `kidscraw probe reports` 로 서버 원본 JSON을 확인하세요.
-사진 URL이 담긴 키 이름이 바뀌었을 수 있습니다. `kidscraw/models.py` 의 `_IMAGE_LIST_KEYS`
-목록에 키를 추가한 뒤 `kidscraw reparse` → `kidscraw sync` 하면 재크롤링 없이 복구됩니다.
+**글은 받아지는데 사진이 비어요** — `kidscraw doctor` 를 먼저 실행하세요. 사진 키가 바뀌었다면
+후보 키 이름과 고칠 위치를 바로 알려줍니다. `kidscraw/models.py` 의 `_IMAGE_LIST_KEYS` 에
+키를 추가한 뒤 `kidscraw reparse` → `kidscraw sync` 하면 재크롤링 없이 복구됩니다.
 
 **세션이 만료됐대요** — `kidscraw login` 을 다시 실행하세요.
 
@@ -178,11 +215,11 @@ data/
 
 ```bash
 pip install -e ".[dev,pdf]"
-pytest            # 네트워크 없이 도는 53개 테스트
+pytest            # 네트워크 없이 도는 71개 테스트
 ```
 
 `tests/` 는 가짜 클라이언트로 로그인·페이지네이션·증분 수집·사진 중복 제거·조판·PDF 생성을
-전부 오프라인에서 검증합니다.
+전부 오프라인에서 검증합니다. `doctor` 는 필드명이 바뀐 서버까지 흉내 내서 확인합니다.
 
 ## 참고
 
