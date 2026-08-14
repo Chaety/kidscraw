@@ -124,6 +124,7 @@ class KidsnoteClient:
         self._last_request = 0.0
         self._me_cache: dict[str, Any] | None = None
         self._kind_urls: dict[tuple[str, str], str] = {}
+        self._child_context: dict[str, dict[str, Any]] = {}
 
     # ------------------------------------------------------------------
     # 저수준 요청
@@ -487,7 +488,7 @@ class KidsnoteClient:
         for path in candidates:
             url = BASE_URL + path.format(child=child_id)
             try:
-                data = self.get_json(url, params={"page_size": 1, "tz": self.timezone})
+                data = self.get_json(url, params=self._list_params(child_id, page_size=1))
             except AuthError:
                 raise
             except KidsnoteError as exc:
@@ -514,11 +515,7 @@ class KidsnoteClient:
     ) -> Iterator[dict[str, Any]]:
         """알림장/앨범을 최신순으로 하나씩 내놓는다 (페이지네이션 자동 처리)."""
         url: str | None = self.resolve_kind_url(child_id, kind)
-        params: dict[str, Any] | None = {
-            "page_size": page_size,
-            "tz": self.timezone,
-            "child": child_id,
-        }
+        params: dict[str, Any] | None = self._list_params(child_id, page_size=page_size)
         page = 0
         while url:
             data = self.get_json(url, params=params)
@@ -538,14 +535,47 @@ class KidsnoteClient:
             url = data.get("next") or None
 
     def count_entries(self, child_id: str, kind: str = "reports") -> int | None:
+        """응답의 count 값.
+
+        주의: 키즈노트의 count 는 '전체 건수'가 아니라 '이 페이지의 건수'다.
+        page_size=1 로 물으면 항상 1이 온다. 전체 수를 아는 용도로 쓸 수 없어서
+        진행률 표시에는 쓰지 않는다. (남겨 둔 것은 진단 목적)
+        """
         if kind not in KIND_PATH_CANDIDATES:
             return None
         data = self.get_json(
             self.resolve_kind_url(child_id, kind),
-            params={"page_size": 1, "tz": self.timezone, "child": child_id},
+            params=self._list_params(child_id, page_size=1),
         )
         count = data.get("count") if isinstance(data, dict) else None
         return int(count) if isinstance(count, int) else None
+
+    # ------------------------------------------------------------------
+    # 아이별 부가 정보 (center / cls)
+    # ------------------------------------------------------------------
+
+    def learn_child_context(self, child_id: str, raw: dict[str, Any]) -> None:
+        """알림장 JSON에서 어린이집·반 ID를 주워 둔다.
+
+        앨범 목록은 center 와 cls 를 함께 줘야 결과가 나온다. 그 값은 아이
+        정보에는 없고 알림장 항목에 들어 있어서, 지나가는 김에 기억해 둔다.
+        """
+        context = self._child_context.setdefault(str(child_id), {})
+        for key in ("center", "cls"):
+            value = raw.get(key)
+            if isinstance(value, int):
+                context[key] = value
+            elif isinstance(value, dict) and isinstance(value.get("id"), int):
+                context[key] = value["id"]
+
+    def _list_params(self, child_id: str, *, page_size: int) -> dict[str, Any]:
+        params: dict[str, Any] = {
+            "page_size": page_size,
+            "tz": self.timezone,
+            "child": child_id,
+        }
+        params.update(self._child_context.get(str(child_id), {}))
+        return params
 
     # ------------------------------------------------------------------
     # 파일 다운로드

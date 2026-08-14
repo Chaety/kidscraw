@@ -243,20 +243,12 @@ def run_doctor(
                         diag.say(f"      시도: {line.strip().lstrip('- ')}")
                 continue
 
-        try:
-            total = client.count_entries(child_id, kind)
-        except KidsnoteError as exc:
-            diag.fail(f"{kind} 목록 요청 실패: {_short(exc)}")
-            continue
-
-        if total is None:
-            diag.warn("count 필드가 없습니다 (진행률 표시만 영향, 수집은 정상)")
-        else:
-            diag.good(f"서버에 총 {total}건")
-
         items: list[dict[str, Any]] = []
         try:
             for index, raw in enumerate(client.iter_entries(child_id, kind, page_size=5)):
+                learn = getattr(client, "learn_child_context", None)
+                if learn is not None:
+                    learn(child_id, raw)
                 items.append(raw)
                 if index + 1 >= samples:
                     break
@@ -265,8 +257,10 @@ def run_doctor(
             continue
 
         if not items:
-            diag.warn(f"{kind} 이(가) 0건입니다")
+            _report_empty_list(diag, client, child_id, kind)
             continue
+
+        diag.good(f"{len(items)}건 읽어옴")
 
         _diagnose_items(diag, kind, child_id, items, show_values=show_values)
 
@@ -276,6 +270,25 @@ def run_doctor(
     _check_download(diag, client, child_id, kinds)
 
     return diag
+
+
+def _report_empty_list(diag: Diagnosis, client: Any, child_id: str, kind: str) -> None:
+    """목록이 비어 있을 때, 진짜 없는 건지 뭔가 빠진 건지 구분해 준다."""
+    count = None
+    try:
+        count = client.count_entries(child_id, kind)
+    except KidsnoteError:
+        pass
+
+    if count:
+        diag.warn(
+            f"{kind} 목록이 비어 있는데 서버는 count={count} 라고 합니다",
+            f"{kind} 목록은 어린이집(center)·반(cls) 값을 함께 보내야 나올 수 있습니다. "
+            "알림장을 먼저 수집하면 그 값을 알아내므로, "
+            "`kidscraw sync --kinds reports` 를 한 번 돌린 뒤 다시 시도해 보세요.",
+        )
+    else:
+        diag.warn(f"{kind} 이(가) 0건입니다 (원래 없는 것일 수 있습니다)")
 
 
 def _diagnose_items(

@@ -556,3 +556,65 @@ def test_network_error_is_still_a_kidsnote_error():
     from kidscraw.client import NetworkError
 
     assert issubclass(NetworkError, KidsnoteError)
+
+
+# ----------------------------------------------------------------------
+# 앨범 목록은 center/cls 를 함께 보내야 나온다
+# ----------------------------------------------------------------------
+
+REPORT_WITH_CONTEXT = {
+    "id": 1436052366,
+    "date_written": "2026-08-14",
+    "content": "오늘의 알림장",
+    "center": 51043,
+    "cls": 386170,
+    "child": 5174226,
+    "attached_images": [{"id": 1, "original": "https://up-kids-kage.kakao.com/a.jpg"}],
+}
+
+
+def test_learned_center_and_class_are_sent_with_later_requests():
+    seen: list[dict] = []
+
+    def handler(url, kwargs):
+        seen.append(dict(kwargs.get("params") or {}))
+        return make_response(
+            url=url, body=json.dumps({"count": 1, "next": None, "results": [REPORT_WITH_CONTEXT]})
+        )
+
+    session = FakeSession({"/children/5174226/": handler})
+    client = KidsnoteClient(session=session, delay=0)
+
+    first = list(client.iter_entries("5174226", "reports", page_size=5))
+    assert first
+    # 알림장을 보기 전에는 center/cls 를 모른다
+    assert "center" not in seen[0]
+
+    client.learn_child_context("5174226", first[0])
+    seen.clear()
+    list(client.iter_entries("5174226", "albums", page_size=5))
+
+    assert seen[0]["center"] == 51043
+    assert seen[0]["cls"] == 386170
+    assert seen[0]["child"] == "5174226"
+
+
+def test_learn_child_context_accepts_nested_ids():
+    client = KidsnoteClient(session=FakeSession({}), delay=0)
+    client.learn_child_context("7", {"center": {"id": 11}, "cls": {"id": 22}})
+    assert client._list_params("7", page_size=3)["center"] == 11
+    assert client._list_params("7", page_size=3)["cls"] == 22
+
+
+def test_learn_child_context_ignores_junk():
+    client = KidsnoteClient(session=FakeSession({}), delay=0)
+    client.learn_child_context("7", {"center": None, "cls": "이름뿐"})
+    params = client._list_params("7", page_size=3)
+    assert "center" not in params
+    assert "cls" not in params
+
+
+def test_context_is_per_child():
+    client = KidsnoteClient(session=FakeSession({}), delay=0)
+    client.learn_child_context("1", {"center": 100, "cls": 200})
+    assert "center" not in client._list_params("2", page_size=3)

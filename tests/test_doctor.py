@@ -247,3 +247,47 @@ def test_child_without_name_is_not_shown_as_a_fake_name():
 
     assert "이름=(못 찾음)" in report
     assert "이○○○" not in report      # '이름없음' 자리표시자가 이름처럼 보이면 안 된다
+
+
+def test_empty_album_list_with_nonzero_count_explains_why():
+    """count 는 있는데 목록이 비면, center/cls 가 빠졌을 가능성을 알려 준다."""
+
+    class EmptyAlbums(FakeServer):
+        def count_entries(self, child_id, kind="reports"):
+            return 1
+
+        def iter_entries(self, child_id, kind="reports", *, page_size=30, max_pages=None):
+            return iter(())
+
+    diag = run_doctor(EmptyAlbums({}), kinds=["albums"], samples=1)
+    report = format_report(diag)
+
+    assert "count=1" in report
+    assert any("center" in hint and "cls" in hint for hint in diag.hints)
+
+
+def test_genuinely_empty_list_is_not_alarming():
+    class NoAlbums(FakeServer):
+        def count_entries(self, child_id, kind="reports"):
+            return 0
+
+        def iter_entries(self, child_id, kind="reports", *, page_size=30, max_pages=None):
+            return iter(())
+
+    diag = run_doctor(NoAlbums({}), kinds=["albums"], samples=1)
+    assert "원래 없는 것일 수 있습니다" in diag.text()
+    assert diag.problems == []
+
+
+def test_doctor_teaches_the_client_center_and_class():
+    """알림장을 훑으면서 배운 center/cls 가 뒤의 앨범 요청에 쓰여야 한다."""
+    learned: list[tuple[str, dict]] = []
+
+    class Learning(FakeServer):
+        def learn_child_context(self, child_id, raw):
+            learned.append((child_id, raw))
+
+    report = healthy_report() | {"center": 51043, "cls": 386170}
+    run_doctor(Learning({"reports": [report]}), kinds=["reports"], samples=1)
+
+    assert learned and learned[0][1]["center"] == 51043

@@ -46,7 +46,7 @@ if not exist "%VENV_PY%" (
         exit /b 1
     )
     "%VENV_PY%" -m pip install --upgrade pip --quiet
-    "%VENV_PY%" -m pip install -e ".[pdf]" --quiet
+    "%VENV_PY%" -m pip install -e ".[pdf]" --quiet --no-cache-dir
     if errorlevel 1 (
         echo   Install failed. See the messages above.
         pause

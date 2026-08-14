@@ -95,17 +95,15 @@ def sync_entries(
     newest_seen: str | None = None
     oldest_seen: str | None = None
 
-    total = None
-    try:
-        total = client.count_entries(child_id, kind)
-    except KidsnoteError:
-        pass
-    if total is not None:
-        report(f"  · {kind}: 서버에 총 {total}건")
-
     processed = 0
     try:
         for raw in client.iter_entries(child_id, kind, page_size=page_size):
+            # 알림장에 들어 있는 어린이집·반 ID를 주워 둔다.
+            # 앨범 목록은 이 값들을 함께 보내야 결과가 나온다.
+            learn = getattr(client, "learn_child_context", None)
+            if learn is not None:
+                learn(child_id, raw)
+
             entry = normalize_entry(kind, child_id, raw)
             if not entry.entry_id:
                 continue
@@ -135,9 +133,8 @@ def sync_entries(
 
             if processed % 20 == 0:
                 store.conn.commit()
-                suffix = f"/{total}" if total else ""
                 report(
-                    f"  · {kind} {processed}{suffix}건 처리 "
+                    f"  · {kind} {processed}건 처리 "
                     f"(신규 {result.new_entries}, 갱신 {result.updated_entries})"
                 )
 
