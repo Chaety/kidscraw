@@ -192,16 +192,20 @@ def test_update_pulls_when_it_is_a_git_checkout(monkeypatch, cfg, tmp_path, caps
     assert "다시 실행" in capsys.readouterr().out
 
 
-def test_update_tells_zip_users_where_to_download(monkeypatch, cfg, tmp_path, capsys):
+def test_update_downloads_zip_when_there_is_no_git(monkeypatch, cfg, tmp_path, capsys):
+    """git 없이 ZIP 으로 받은 경우에도 스스로 최신으로 맞춘다."""
     root = tmp_path / "zipcopy"          # .git 없음
     root.mkdir()
     monkeypatch.setattr(menu, "project_root", lambda: root)
+    monkeypatch.setattr("shutil.which", lambda name: None)
+    monkeypatch.setattr(menu, "_update_from_zip", lambda r: 0)
 
-    assert menu._update(cfg) == 1
-    out = capsys.readouterr().out
-    assert "ZIP" in out
-    assert menu.ZIP_URL in out
-    assert "data 폴더는 지우지 마세요" in out
+    ran: list[list[str]] = []
+    monkeypatch.setattr("subprocess.run", lambda cmd, **kw: ran.append(cmd) or type("R", (), {"returncode": 0})())
+
+    assert menu._update(cfg) == 0
+    assert ran and "install" in ran[0]
+    assert "다시 실행" in capsys.readouterr().out
 
 
 def test_update_reports_a_failed_pull(monkeypatch, cfg, tmp_path, capsys):
@@ -217,3 +221,137 @@ def test_update_reports_a_failed_pull(monkeypatch, cfg, tmp_path, capsys):
 
     assert menu._update(cfg) == 1
     assert "실패" in capsys.readouterr().out
+
+
+# ----------------------------------------------------------------------
+# ZIP 자동 업데이트
+# ----------------------------------------------------------------------
+
+
+def make_zip(files: dict[str, bytes], top: str = "kidscraw-branch") -> bytes:
+    import io
+    import zipfile
+
+    buffer = io.BytesIO()
+    with zipfile.ZipFile(buffer, "w") as archive:
+        for name, body in files.items():
+            archive.writestr(f"{top}/{name}", body)
+    return buffer.getvalue()
+
+
+def serve_zip(monkeypatch, payload: bytes):
+    class Response:
+        def read(self):
+            return payload
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *exc):
+            return False
+
+    monkeypatch.setattr("urllib.request.urlopen", lambda *a, **kw: Response())
+
+
+NEW_TREE = {
+    "kidscraw/__init__.py": b'__version__ = "9.9.9"\n',
+    "kidscraw/client.py": b"# new client\n",
+    "README.md": b"# new readme\n",
+}
+
+
+def test_zip_update_overwrites_code(monkeypatch, tmp_path):
+    root = tmp_path / "install"
+    (root / "kidscraw").mkdir(parents=True)
+    (root / "kidscraw" / "__init__.py").write_bytes(b'__version__ = "0.0.1"\n')
+
+    serve_zip(monkeypatch, make_zip(NEW_TREE))
+    assert menu._update_from_zip(root) == 0
+
+    assert (root / "kidscraw" / "__init__.py").read_bytes() == b'__version__ = "9.9.9"\n'
+    assert (root / "kidscraw" / "client.py").read_bytes() == b"# new client\n"
+    assert (root / "README.md").read_bytes() == b"# new readme\n"
+
+
+def test_zip_update_never_touches_my_data(monkeypatch, tmp_path):
+    root = tmp_path / "install"
+    (root / "kidscraw").mkdir(parents=True)
+    (root / "data" / "media").mkdir(parents=True)
+    (root / "data" / "kidscraw.db").write_bytes("소중한 데이터".encode())
+    (root / "data" / "media" / "a.jpg").write_bytes("사진".encode())
+    (root / "config.toml").write_bytes(b'username = "01012345678"')
+
+    payload = make_zip(
+        NEW_TREE
+        | {
+            "data/kidscraw.db": "덮어쓰면 안 됨".encode(),
+            "config.toml": b"username = \"\"",
+        }
+    )
+    serve_zip(monkeypatch, payload)
+    assert menu._update_from_zip(root) == 0
+
+    assert (root / "data" / "kidscraw.db").read_bytes() == "소중한 데이터".encode()
+    assert (root / "data" / "media" / "a.jpg").read_bytes() == "사진".encode()
+    assert (root / "config.toml").read_bytes() == b'username = "01012345678"'
+
+
+def test_zip_update_does_not_overwrite_the_running_launcher(monkeypatch, tmp_path, capsys):
+    """실행 중인 배치 파일을 덮어쓰면 cmd 가 깨진다."""
+    root = tmp_path / "install"
+    (root / "kidscraw").mkdir(parents=True)
+    (root / "kidscraw-windows.bat").write_bytes(b"@echo off\r\nold\r\n")
+
+    serve_zip(monkeypatch, make_zip(NEW_TREE | {"kidscraw-windows.bat": b"@echo off\r\nnew\r\n"}))
+    assert menu._update_from_zip(root) == 0
+
+    assert (root / "kidscraw-windows.bat").read_bytes() == b"@echo off\r\nold\r\n"
+    assert "실행기" in capsys.readouterr().out
+
+
+def test_zip_update_stays_quiet_when_launcher_is_unchanged(monkeypatch, tmp_path, capsys):
+    root = tmp_path / "install"
+    (root / "kidscraw").mkdir(parents=True)
+    same = b"@echo off\r\nsame\r\n"
+    (root / "kidscraw-windows.bat").write_bytes(same)
+
+    serve_zip(monkeypatch, make_zip(NEW_TREE | {"kidscraw-windows.bat": same}))
+    menu._update_from_zip(root)
+    assert "실행기" not in capsys.readouterr().out
+
+
+def test_zip_update_rejects_something_that_is_not_kidscraw(monkeypatch, tmp_path, capsys):
+    root = tmp_path / "install"
+    root.mkdir()
+    serve_zip(monkeypatch, make_zip({"other/thing.txt": b"nope"}))
+
+    assert menu._update_from_zip(root) == 1
+    assert "kidscraw 가 아닌" in capsys.readouterr().out
+    assert not (root / "other").exists()
+
+
+def test_zip_update_reports_a_download_failure(monkeypatch, tmp_path, capsys):
+    import urllib.error
+
+    def boom(*a, **kw):
+        raise urllib.error.URLError("인터넷 없음")
+
+    monkeypatch.setattr("urllib.request.urlopen", boom)
+    root = tmp_path / "install"
+    root.mkdir()
+
+    assert menu._update_from_zip(root) == 1
+    out = capsys.readouterr().out
+    assert "내려받지 못했습니다" in out
+    assert menu.ZIP_URL in out
+
+
+def test_zip_update_ignores_path_traversal(monkeypatch, tmp_path):
+    root = tmp_path / "install"
+    (root / "kidscraw").mkdir(parents=True)
+    outside = tmp_path / "evil.txt"
+
+    serve_zip(monkeypatch, make_zip(NEW_TREE | {"../../evil.txt": "해킹".encode()}))
+    menu._update_from_zip(root)
+
+    assert not outside.exists()

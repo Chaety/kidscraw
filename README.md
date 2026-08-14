@@ -39,7 +39,8 @@ Python 3.11 이상이 필요합니다. ([python.org](https://www.python.org/down
   6  PDF 만들기
 ```
 
-번호만 고르면 됩니다.
+번호만 고르면 됩니다. **9번(업데이트)** 은 git 없이 ZIP 으로 받으셨어도 동작합니다 —
+GitHub 에서 최신 코드를 직접 받아 덮어씁니다. `data` 폴더와 `config.toml` 은 건드리지 않습니다.
 
 ### 직접 설치 (macOS · Linux · 명령줄이 편한 경우)
 
@@ -265,7 +266,7 @@ data/
 
 ```bash
 pip install -e ".[dev,pdf]"
-pytest            # 네트워크 없이 도는 141개 테스트
+pytest            # 네트워크 없이 도는 148개 테스트
 ```
 
 `tests/` 는 가짜 클라이언트로 로그인·페이지네이션·증분 수집·사진 중복 제거·조판·PDF 생성을

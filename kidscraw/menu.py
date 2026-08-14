@@ -131,27 +131,36 @@ def project_root() -> Path:
     return Path(__file__).resolve().parent.parent
 
 
+# 업데이트가 건드리면 안 되는 것들. 내 데이터와 설정, 그리고 지금 실행 중인 것들.
+PROTECTED = {
+    "data",          # 모아 놓은 알림장과 사진
+    "config.toml",   # 내 아이디
+    ".venv",         # 파이썬 환경
+    ".git",
+    # 윈도우 cmd 는 배치 파일을 실행하는 도중에도 읽는다. 지금 이 메뉴를 띄운
+    # 그 파일을 덮어쓰면 실행이 깨지므로 건드리지 않는다.
+    "kidscraw-windows.bat",
+}
+
+
 def _update(cfg: Config) -> int:
-    """git 으로 받았으면 당겨오고, ZIP 으로 받았으면 다시 받는 법을 알려 준다."""
+    """최신 버전으로 맞춘다. git 이 있으면 pull, 없으면 ZIP 을 받아 덮어쓴다."""
     import shutil
     import subprocess
 
     root = project_root()
 
-    if not (root / ".git").is_dir() or shutil.which("git") is None:
-        print("  ZIP 으로 받으신 것 같습니다. 새 ZIP 을 받아 덮어써 주세요.")
-        print()
-        print(f"  {ZIP_URL}")
-        print()
-        print("  data 폴더는 지우지 마세요. 지금까지 모은 것이 들어 있습니다.")
-        return 1
+    if (root / ".git").is_dir() and shutil.which("git"):
+        print(f"  {root} 를 최신으로 맞추는 중...")
+        pull = subprocess.run(["git", "pull"], cwd=root)
+        if pull.returncode != 0:
+            print("  업데이트에 실패했습니다. 위 메시지를 확인해 주세요.")
+            return 1
+    else:
+        if _update_from_zip(root) != 0:
+            return 1
 
-    print(f"  {root} 를 최신으로 맞추는 중...")
-    pull = subprocess.run(["git", "pull"], cwd=root)
-    if pull.returncode != 0:
-        print("  업데이트에 실패했습니다. 위 메시지를 확인해 주세요.")
-        return 1
-
+    print("  필요한 것들을 맞추는 중...")
     subprocess.run(
         [sys.executable, "-m", "pip", "install", "-e", ".[pdf]", "--quiet"],
         cwd=root,
@@ -159,6 +168,91 @@ def _update(cfg: Config) -> int:
     print()
     print("  업데이트했습니다. 바뀐 내용을 적용하려면 이 창을 닫고 다시 실행해 주세요.")
     return 0
+
+
+def _update_from_zip(root: Path) -> int:
+    """GitHub 에서 ZIP 을 받아 제자리에 덮어쓴다 (git 없이도 되도록)."""
+    import io
+    import shutil
+    import tempfile
+    import urllib.error
+    import urllib.request
+    import zipfile
+
+    print("  최신 버전을 내려받는 중...")
+    try:
+        request = urllib.request.Request(ZIP_URL, headers={"User-Agent": "kidscraw"})
+        with urllib.request.urlopen(request, timeout=60) as response:
+            payload = response.read()
+    except (urllib.error.URLError, OSError, TimeoutError) as exc:
+        print(f"  내려받지 못했습니다: {exc}")
+        print(f"  브라우저로 직접 받아 덮어써 주세요:\n    {ZIP_URL}")
+        return 1
+
+    with tempfile.TemporaryDirectory() as tmp:
+        staging = Path(tmp)
+        try:
+            with zipfile.ZipFile(io.BytesIO(payload)) as archive:
+                _safe_extract(archive, staging)
+        except zipfile.BadZipFile:
+            print("  받은 파일이 손상되었습니다. 잠시 뒤 다시 시도해 주세요.")
+            return 1
+
+        # GitHub ZIP 은 'kidscraw-<브랜치>/' 폴더 하나로 감싸져 있다
+        tops = [p for p in staging.iterdir() if p.is_dir()]
+        source = tops[0] if len(tops) == 1 else staging
+
+        if not (source / "kidscraw" / "__init__.py").is_file():
+            print("  받은 내용이 kidscraw 가 아닌 것 같아 중단합니다.")
+            return 1
+
+        copied, launcher_changed = _overlay(source, root)
+
+    print(f"  파일 {copied}개를 갱신했습니다.")
+    if launcher_changed:
+        print()
+        print("  ! 실행기(kidscraw-windows.bat) 자체가 바뀌었습니다.")
+        print("    실행 중이라 덮어쓰지 못했으니, 이번만 ZIP 을 직접 받아")
+        print("    kidscraw-windows.bat 파일만 덮어써 주세요:")
+        print(f"    {ZIP_URL}")
+    return 0
+
+
+def _safe_extract(archive: "zipfile.ZipFile", dest: Path) -> None:  # noqa: F821
+    """압축을 푼다. 바깥 경로로 빠져나가는 항목은 무시한다."""
+    for member in archive.infolist():
+        name = member.filename
+        if name.startswith("/") or ".." in Path(name).parts:
+            continue
+        archive.extract(member, dest)
+
+
+def _overlay(source: Path, root: Path) -> tuple[int, bool]:
+    """새 파일들을 기존 폴더에 덮어쓴다. 내 데이터는 건드리지 않는다."""
+    import shutil
+
+    copied = 0
+    launcher_changed = False
+
+    for item in source.rglob("*"):
+        if item.is_dir():
+            continue
+        relative = item.relative_to(source)
+        if relative.parts[0] in PROTECTED or relative.name in PROTECTED:
+            if relative.name == "kidscraw-windows.bat":
+                target = root / relative
+                if not target.is_file() or target.read_bytes() != item.read_bytes():
+                    launcher_changed = True
+            continue
+
+        target = root / relative
+        if target.is_file() and target.read_bytes() == item.read_bytes():
+            continue
+        target.parent.mkdir(parents=True, exist_ok=True)
+        shutil.copyfile(item, target)
+        copied += 1
+
+    return copied, launcher_changed
 
 
 def _open_config(cfg: Config) -> int:
