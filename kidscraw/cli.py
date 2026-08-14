@@ -207,10 +207,14 @@ def cmd_book(args: argparse.Namespace, cfg: Config) -> int:
             until=args.until,
             photos_per_page=args.photos_per_page or cfg.photos_per_page,
             title=args.title or cfg.book_title,
+            child_name=cfg.child_name,
+            center_name=cfg.center_name,
+            videos=cfg.book_videos,
         )
 
     print(f"책을 만들었습니다: {result.output}")
-    print(f"  글 {result.entries}편 · 사진 {result.photos}장 · 총 {result.pages}쪽")
+    videos = f" · 동영상 {result.videos}개" if result.videos else ""
+    print(f"  글 {result.entries}편 · 사진 {result.photos}장{videos} · 총 {result.pages}쪽")
     if result.missing_media:
         print(f"  아직 못 받은 사진 {result.missing_media}장 → `kidscraw sync` 로 마저 받으세요")
     if args.open:
@@ -243,6 +247,9 @@ def _build_split_books(args, cfg: Config, build_book, list_periods, period_bound
                 until=min(until, args.until) if args.until else until,
                 photos_per_page=args.photos_per_page or cfg.photos_per_page,
                 title=args.title or f"{period['label']}",
+                child_name=cfg.child_name,
+                center_name=cfg.center_name,
+                videos=cfg.book_videos,
             )
             made.append((period, result))
             print(f"  · {period['label']:<14} 글 {result.entries}편 · {result.pages}쪽  → {out_dir}")

@@ -49,6 +49,7 @@ class BuildResult:
     pages: int = 0
     entries: int = 0
     photos: int = 0
+    videos: int = 0
     missing_media: int = 0
     warnings: list[str] = field(default_factory=list)
 
@@ -63,6 +64,9 @@ def build_book(
     until: str | None = None,
     photos_per_page: int = 4,
     title: str = "",
+    child_name: str = "",
+    center_name: str = "",
+    videos: bool = True,
 ) -> BuildResult:
     out_dir = Path(out_dir)
     out_dir.mkdir(parents=True, exist_ok=True)
@@ -75,8 +79,11 @@ def build_book(
     result = BuildResult(output=out_dir / "index.html")
 
     subject = children.get(child_id) if child_id else next(iter(children.values()), None)
-    child_name = subject.name if subject else "우리 아이"
-    book_title = title or f"{child_name}의 알림장"
+    # 설정에 적어 둔 값이 있으면 그것을 쓴다. 아이 정보에 어린이집 이름이
+    # 없는 계정이 있어서, 표지가 허전해지지 않도록 직접 넣을 수 있게 했다.
+    name = child_name or (subject.name if subject else "") or "우리 아이"
+    center = center_name or (subject.center_name if subject else "")
+    book_title = title or f"{name}의 알림장"
 
     media_root = _relative_media_root(out_dir, store.media_dir)
 
@@ -91,13 +98,15 @@ def build_book(
             "type": "cover",
             "title": book_title,
             "subtitle": _cover_subtitle(rows),
-            "center": subject.center_name if subject else "",
+            "center": center or _class_from_entries(rows),
         }
     )
 
     current_year = ""
     for row in rows:
-        entry_pages = _entry_pages(store, row, media_root, photos_per_page, result)
+        entry_pages = _entry_pages(
+            store, row, media_root, photos_per_page, result, videos=videos
+        )
         if not entry_pages:
             continue
 
@@ -154,22 +163,31 @@ def _entry_pages(
     media_root: str,
     photos_per_page: int,
     result: BuildResult,
+    *,
+    videos: bool = True,
 ) -> list[dict[str, Any]]:
     media = store.get_media(row["uid"])
     images: list[dict[str, Any]] = []
     for item in media:
-        if item["media_type"] != "image":
+        if item["media_type"] not in ("image", "video"):
+            continue
+        if item["media_type"] == "video" and not videos:
             continue
         if item["status"] != "done" or not item["path"]:
             result.missing_media += 1
             continue
+        is_video = item["media_type"] == "video"
         images.append(
             {
                 "src": f"{media_root}/{item['path']}",
-                "w": item["width"],
-                "h": item["height"],
+                # 동영상은 크기를 모르니 가로 화면 비율로 자리를 잡는다
+                "w": item["width"] or (16 if is_video else None),
+                "h": item["height"] or (9 if is_video else None),
+                "video": is_video,
             }
         )
+        if is_video:
+            result.videos += 1
 
     text = clean_text(row["content"] or "")
     try:
@@ -302,6 +320,16 @@ def _entry_label(row: Any) -> str:
     text = clean_text(row["content"] or "")
     first_line = text.split("\n", 1)[0] if text else ""
     return first_line[:40] or KIND_LABEL.get(row["kind"], row["kind"])
+
+
+def _class_from_entries(rows: list[Any]) -> str:
+    """아이 정보에 없는 어린이집·반 이름을 알림장에서 주워 온다."""
+    names = [row["class_name"] for row in rows if row["class_name"]]
+    if not names:
+        return ""
+    # 여러 반을 거쳤으면 처음과 마지막을 함께 보여 준다
+    first, last = names[0], names[-1]
+    return first if first == last else f"{first} → {last}"
 
 
 def _cover_subtitle(rows: list[Any]) -> str:

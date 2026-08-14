@@ -142,3 +142,79 @@ def test_script_tag_is_not_broken_by_content(populated_store: Storage, tmp_path:
     html = build_book(populated_store, tmp_path / "book").output.read_text(encoding="utf-8")
     assert html.count("</script>") == 2  # 데이터 태그 1개 + book.js 태그 1개
     assert _payload(html)
+
+
+# ----------------------------------------------------------------------
+# 동영상과 표지 정보
+# ----------------------------------------------------------------------
+
+
+def _add_video(store: Storage, uid: str) -> None:
+    rel = "777/2024-11/reports_1000_video.mp4"
+    (store.media_dir / rel).parent.mkdir(parents=True, exist_ok=True)
+    (store.media_dir / rel).write_bytes(b"\x00\x00\x00 ftypmp42")
+    store.conn.execute(
+        "INSERT OR REPLACE INTO media (entry_uid, idx, media_type, source_url, path, "
+        "sha256, status, updated_at) VALUES (?, 90, 'video', 'https://x/v.mp4', ?, 'v1', "
+        "'done', 'now')",
+        (uid, rel),
+    )
+    store.conn.commit()
+
+
+def test_videos_become_tiles(populated_store: Storage, tmp_path: Path):
+    _add_video(populated_store, "reports:1000")
+    result = build_book(populated_store, tmp_path / "book")
+    data = _payload(result.output.read_text(encoding="utf-8"))
+
+    videos = [
+        tile
+        for page in data["pages"] if page["type"] == "spread"
+        for tile in page["tiles"] if tile["image"].get("video")
+    ]
+    assert len(videos) == 1
+    assert result.videos == 1
+    assert videos[0]["image"]["src"].endswith(".mp4")
+
+
+def test_videos_can_be_left_out_of_the_book(populated_store: Storage, tmp_path: Path):
+    _add_video(populated_store, "reports:1000")
+    result = build_book(populated_store, tmp_path / "book", videos=False)
+    data = _payload(result.output.read_text(encoding="utf-8"))
+
+    assert result.videos == 0
+    assert not [
+        tile
+        for page in data["pages"] if page["type"] == "spread"
+        for tile in page["tiles"] if tile["image"].get("video")
+    ]
+
+
+def test_cover_uses_the_names_from_settings(populated_store: Storage, tmp_path: Path):
+    result = build_book(
+        populated_store, tmp_path / "book", child_name="유담", center_name="행복어린이집"
+    )
+    data = _payload(result.output.read_text(encoding="utf-8"))
+    cover = data["pages"][0]
+    assert cover["title"] == "유담의 알림장"
+    assert cover["center"] == "행복어린이집"
+
+
+def test_cover_falls_back_to_the_class_from_entries(populated_store: Storage, tmp_path: Path):
+    """아이 정보에 어린이집 이름이 없는 계정이 있다. 알림장에서 반 이름을 줍는다."""
+    populated_store.conn.execute("UPDATE children SET center_name = ''")
+    populated_store.conn.commit()
+
+    data = _payload(
+        build_book(populated_store, tmp_path / "book").output.read_text(encoding="utf-8")
+    )
+    assert data["pages"][0]["center"] == "햇님반"
+
+
+def test_explicit_title_wins(populated_store: Storage, tmp_path: Path):
+    data = _payload(
+        build_book(
+            populated_store, tmp_path / "book", title="우리 하늘이", child_name="유담"
+        ).output.read_text(encoding="utf-8")
+    )
+    assert data["pages"][0]["title"] == "우리 하늘이"

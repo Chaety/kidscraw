@@ -214,6 +214,41 @@ html, body {
 }
 .tile.photo:hover img { transform: scale(1.04); }
 
+/* 동영상 타일 — 사진과 같은 칸에 앉되 재생 표시를 얹는다 */
+.tile.video { cursor: pointer; }
+.tile.video video {
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+  display: block;
+  background: #000;
+}
+.tile.video .play {
+  position: absolute;
+  inset: 0;
+  margin: auto;
+  width: 44px;
+  height: 44px;
+  border-radius: 50%;
+  background: rgba(0, 0, 0, 0.45);
+  border: 1.5px solid rgba(255, 255, 255, 0.85);
+  pointer-events: none;
+  transition: opacity 0.2s ease;
+}
+.tile.video .play::after {
+  content: "";
+  position: absolute;
+  inset: 0;
+  margin: auto;
+  width: 0;
+  height: 0;
+  border-left: 13px solid #fff;
+  border-top: 8px solid transparent;
+  border-bottom: 8px solid transparent;
+  transform: translateX(2px);
+}
+.tile.video.playing .play { opacity: 0; }
+
 /* 글 타일 — 사진과 나란히 한 칸을 차지한다 */
 .tile.note {
   display: flex;

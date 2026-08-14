@@ -91,10 +91,19 @@
 
     var tiles = page.tiles || [];
     for (var i = 0; i < tiles.length; i += 1) {
-      html +=
-        '<figure class="tile photo" style="grid-area: ' + esc(tiles[i].slot) + '">' +
-        '<img loading="lazy" src="' + esc(tiles[i].image.src) + '" alt="' +
-        esc(page.dateLabel || "사진") + '"></figure>';
+      var image = tiles[i].image;
+      var area = 'style="grid-area: ' + esc(tiles[i].slot) + '"';
+      if (image.video) {
+        html +=
+          '<figure class="tile photo video" ' + area + '>' +
+          '<video preload="metadata" controls playsinline src="' + esc(image.src) + '"></video>' +
+          '<span class="play" aria-hidden="true"></span></figure>';
+      } else {
+        html +=
+          '<figure class="tile photo" ' + area + '>' +
+          '<img loading="lazy" src="' + esc(image.src) + '" alt="' +
+          esc(page.dateLabel || "사진") + '"></figure>';
+      }
     }
 
     if (page.text != null) {
@@ -332,6 +341,11 @@
   });
 
   bookEl.addEventListener("click", function (event) {
+    var tile = event.target.closest(".tile.video");
+    if (tile) {
+      tile.classList.add("playing");   // 재생 표시를 감춘다
+      return;
+    }
     var photo = event.target.closest(".photo img");
     if (!photo) return;
     lightboxImg.src = photo.src;

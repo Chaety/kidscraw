@@ -33,6 +33,9 @@ class Config:
 
     photos_per_page: int = 4
     book_title: str = ""
+    child_name: str = ""
+    center_name: str = ""
+    book_videos: bool = True
 
     source_path: Path | None = None
 
@@ -131,6 +134,9 @@ def load_config(
         book = raw.get("book", {})
         cfg.photos_per_page = int(book.get("photos_per_page", cfg.photos_per_page))
         cfg.book_title = book.get("title", "") or ""
+        cfg.child_name = book.get("child_name", "") or ""
+        cfg.center_name = book.get("center_name", "") or ""
+        cfg.book_videos = bool(book.get("videos", True))
     else:
         cfg.data_dir = Path.cwd() / "data"
 

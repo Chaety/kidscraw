@@ -206,3 +206,45 @@ def test_child_filter(store: Storage):
         client, store, kinds=["reports"], children=["999"], report=lambda _: None
     )
     assert list(store.iter_entries()) == []
+
+
+# ----------------------------------------------------------------------
+# 동영상
+# ----------------------------------------------------------------------
+
+
+def test_videos_are_downloaded_like_photos(store: Storage):
+    raw = {
+        "id": 700,
+        "date_written": "2025-05-05",
+        "content": "재롱잔치 영상입니다",
+        "attached_images": [{"original": "https://img.example/a.jpg"}],
+        "attached_video": {"original": "https://vid.example/movie.mp4"},
+    }
+    client = FakeClient({"reports": [raw]})
+    result = run_sync(client, store, kinds=["reports"], report=lambda _: None)
+
+    assert result.media_done == 2
+    assert "https://vid.example/movie.mp4" in client.downloads
+
+    kinds = {
+        row["media_type"]: row["path"]
+        for row in store.conn.execute("SELECT media_type, path FROM media")
+    }
+    assert kinds["image"].endswith(".jpg")
+    assert kinds["video"].endswith(".mp4"), "동영상 확장자가 유지되어야 합니다"
+    assert (store.media_dir / kinds["video"]).is_file()
+
+
+def test_video_without_a_url_is_skipped(store: Storage):
+    raw = {
+        "id": 701,
+        "date_written": "2025-05-06",
+        "content": "영상 없음",
+        "attached_video": None,
+        "attached_images": [{"original": "https://img.example/b.jpg"}],
+    }
+    result = run_sync(
+        FakeClient({"reports": [raw]}), store, kinds=["reports"], report=lambda _: None
+    )
+    assert result.media_done == 1
