@@ -18,14 +18,40 @@
 
 ## 설치
 
-Python 3.11 이상이 필요합니다.
+Python 3.11 이상이 필요합니다. ([python.org](https://www.python.org/downloads/) —
+윈도우는 설치 화면의 **"Add python.exe to PATH"** 를 꼭 체크하세요.)
+
+### 윈도우: 더블클릭으로
+
+명령어를 몰라도 됩니다.
+
+1. GitHub 저장소에서 **Code → Download ZIP** 으로 내려받고 압축을 풉니다
+2. 폴더 안의 **`kidscraw-windows.bat`** 을 더블클릭합니다
+
+처음 한 번은 알아서 준비(가상환경 생성·설치)를 하고, 그다음부터는 메뉴가 뜹니다.
+
+```
+  1  로그인
+  2  연결 진단  (처음이라면 여기부터)
+  3  전부 수집  (첫 알림장까지 - 처음 한 번)
+  4  새 글만 수집
+  5  책 만들기 + 열기
+  6  PDF 만들기
+```
+
+번호만 고르면 됩니다.
+
+### 직접 설치 (macOS · Linux · 명령줄이 편한 경우)
 
 ```bash
 git clone https://github.com/chaety/kidscraw.git
 cd kidscraw
-python -m venv .venv && source .venv/bin/activate     # 윈도우: .venv\Scripts\activate
+python -m venv .venv && source .venv/bin/activate     # 윈도우: .venv\Scripts\Activate.ps1
 pip install -e .          # PDF까지 쓰려면:  pip install -e ".[pdf]"
 ```
+
+> 윈도우 PowerShell에서 `.venv\Scripts\Activate.ps1` 이 실행 정책 때문에 막히면,
+> 활성화를 건너뛰고 `.venv\Scripts\python.exe -m kidscraw ...` 로 바로 실행하면 됩니다.
 
 ## 5분 만에 시작하기
 
