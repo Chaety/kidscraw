@@ -178,8 +178,10 @@ class KidsnoteClient:
 
         if not self.is_authenticated():
             raise AuthError(
-                "로그인은 된 것 같지만 API 접근이 안 됩니다. "
-                "키즈노트 웹에서 추가 인증(역할 선택 등)이 필요한지 확인하세요."
+                "로그인 요청은 통과했지만 아이 정보를 읽지 못했습니다.\n"
+                "  · 키즈노트 웹에서 로그인 후 추가 단계(역할 선택 등)가 있는지 확인해 주세요.\n"
+                "    있다면 config.toml 에 role = \"father\" 또는 \"mother\" 를 넣어 보세요.\n"
+                "  · 그래도 안 되면 `kidscraw doctor` 로 어느 단계에서 막히는지 확인할 수 있습니다."
             )
 
     def _select_role(self, nickname: str, page_html: str) -> None:
@@ -222,10 +224,9 @@ class KidsnoteClient:
 
     def is_authenticated(self) -> bool:
         try:
-            self.me()
+            return bool(self.children())
         except (AuthError, KidsnoteError):
             return False
-        return True
 
     # ------------------------------------------------------------------
     # 데이터
@@ -255,9 +256,55 @@ class KidsnoteClient:
         )
 
     def children(self) -> list[dict[str, Any]]:
-        """아이 원본 JSON 목록."""
-        children = _find_children(self.me())
-        return list(children or [])
+        """아이 원본 JSON 목록.
+
+        JSON API가 먼저지만, 그 주소가 바뀌었을 때를 대비해 로그인된 웹페이지에서
+        아이 ID를 긁어내는 우회로를 둔다. 아이 ID만 얻으면 나머지 수집은 굴러간다.
+        """
+        try:
+            children = _find_children(self.me())
+        except KidsnoteError:
+            children = None
+        if children:
+            return list(children)
+
+        fallback = self.children_from_html()
+        if fallback:
+            log.warning("JSON API 대신 웹페이지에서 아이 정보를 찾았습니다 (%d명)", len(fallback))
+        return fallback
+
+    def children_from_html(self) -> list[dict[str, Any]]:
+        """로그인된 페이지 HTML에서 아이 정보를 건져낸다."""
+        html = ""
+        for path in ("/", "/kr/", "/kr/reports/"):
+            try:
+                resp = self._request("GET", BASE_URL + path)
+            except KidsnoteError:
+                continue
+            if resp.ok and "<html" in resp.text[:2000].lower():
+                html = resp.text
+                break
+        if not html:
+            return []
+
+        # 1순위: 페이지에 통째로 박혀 있는 부트스트랩 JSON
+        for match in re.finditer(r'"(?:children|childs)"\s*:\s*\[', html):
+            array = _balanced_slice(html, match.end() - 1, "[", "]")
+            if not array:
+                continue
+            try:
+                data = json.loads(array)
+            except ValueError:
+                continue
+            if isinstance(data, list) and data and all(isinstance(v, dict) for v in data):
+                return data
+
+        # 2순위: 주소나 속성에 남은 아이 ID
+        ids: set[str] = set()
+        ids.update(re.findall(r"/children/(\d+)", html))
+        ids.update(re.findall(r'data-child(?:-id)?=["\'](\d+)["\']', html))
+        ids.update(re.findall(r'"child"\s*:\s*(\d+)', html))
+        return [{"id": int(value)} for value in sorted(ids, key=int)]
 
     def iter_entries(
         self,
@@ -397,6 +444,38 @@ _ERROR_RE = re.compile(r'class="[^"]*(?:error|alert)[^"]*"[^>]*>\s*([^<]{2,120})
 def _extract_error_message(html: str) -> str:
     match = _ERROR_RE.search(html)
     return match.group(1).strip() if match else ""
+
+
+def _balanced_slice(text: str, start: int, open_ch: str, close_ch: str) -> str | None:
+    """text[start] 의 여는 괄호와 짝이 맞는 닫는 괄호까지 잘라낸다.
+
+    정규식으로 중첩된 JSON 배열을 자르면 반드시 틀리므로 직접 센다.
+    문자열 안의 괄호와 이스케이프도 건너뛴다.
+    """
+    if start >= len(text) or text[start] != open_ch:
+        return None
+    depth = 0
+    in_string = False
+    escaped = False
+    for index in range(start, min(len(text), start + 200_000)):
+        char = text[index]
+        if in_string:
+            if escaped:
+                escaped = False
+            elif char == "\\":
+                escaped = True
+            elif char == '"':
+                in_string = False
+            continue
+        if char == '"':
+            in_string = True
+        elif char == open_ch:
+            depth += 1
+        elif char == close_ch:
+            depth -= 1
+            if depth == 0:
+                return text[start : index + 1]
+    return None
 
 
 def parse_cookie_string(raw: str) -> dict[str, str]:

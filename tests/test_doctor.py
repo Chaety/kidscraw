@@ -149,9 +149,14 @@ def test_no_children_stops_early_with_hint():
 
 
 def test_unknown_me_endpoint_is_reported():
+    """API도 안 되고 웹페이지에서도 못 건지면 거기서 멈춘다."""
+
     class NoMe(FakeServer):
         def get_json(self, url, params=None):
             raise KidsnoteError("404")
+
+        def children(self):
+            return []
 
     diag = run_doctor(NoMe({}), samples=1)
     assert any("내 정보 엔드포인트" in problem for problem in diag.problems)
@@ -187,3 +192,20 @@ def test_redact_name():
     assert redact_name("하늘") == "하○"
     assert redact_name("김민지") == "김○○"
     assert redact_name("") == "(없음)"
+
+
+def test_doctor_continues_when_only_html_fallback_works():
+    """me API가 죽어도 아이를 찾았으면 진단을 계속한다."""
+
+    class NoMeApi(FakeServer):
+        def get_json(self, url, params=None):
+            raise KidsnoteError("404")
+
+    server = NoMeApi({"reports": [healthy_report()]})
+    diag = run_doctor(server, samples=1)
+    report = format_report(diag)
+
+    assert "웹페이지에서 아이 1명을 찾았습니다" in report
+    assert "reports 목록" in report          # 진단이 멈추지 않았다
+    assert any("ME_URL_CANDIDATES" in hint for hint in diag.hints)
+    assert diag.problems == []

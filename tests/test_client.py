@@ -312,3 +312,78 @@ def test_expired_cookie_gives_actionable_error():
     client = KidsnoteClient(session=session, delay=0)
     with pytest.raises(AuthError, match="다시 로그인한 뒤 sessionid"):
         client.login_with_cookies("sessionid=stale")
+
+
+# ----------------------------------------------------------------------
+# JSON API가 안 될 때의 우회로 (로그인된 HTML에서 아이 찾기)
+# ----------------------------------------------------------------------
+
+HOME_HTML_WITH_JSON = """
+<html><body><script>
+window.__BOOTSTRAP__ = {"user":{"id":1},"children":[
+  {"id":777,"name":"하늘","cls":{"name":"햇님반"},"tags":["a","b"]},
+  {"id":778,"name":"바다","cls":{"name":"달님반"}}
+]};
+</script></body></html>
+"""
+
+HOME_HTML_LINKS_ONLY = """
+<html><body>
+  <a href="/kr/children/777/reports/">알림장</a>
+  <a href="/kr/children/778/albums/">앨범</a>
+  <div data-child-id="777"></div>
+</body></html>
+"""
+
+
+def _home(html: str) -> FakeSession:
+    return FakeSession(
+        {
+            "/api/": make_response(url=f"{BASE_URL}/api/x", status=404, body="{}"),
+            BASE_URL: make_response(url=f"{BASE_URL}/", body=html, content_type="text/html"),
+        }
+    )
+
+
+def test_children_fall_back_to_embedded_json():
+    client = KidsnoteClient(session=_home(HOME_HTML_WITH_JSON), delay=0)
+    children = client.children()
+
+    assert [c["id"] for c in children] == [777, 778]
+    assert children[0]["name"] == "하늘"
+    assert children[0]["cls"]["name"] == "햇님반"
+
+
+def test_children_fall_back_to_ids_in_links():
+    client = KidsnoteClient(session=_home(HOME_HTML_LINKS_ONLY), delay=0)
+    assert client.children() == [{"id": 777}, {"id": 778}]
+
+
+def test_json_api_wins_over_html_fallback():
+    me = json.dumps({"children": [{"id": 1, "name": "API에서옴"}]})
+    session = FakeSession(
+        {
+            "/api/v1/me/info/": make_response(url=f"{BASE_URL}/api/v1/me/info/", body=me),
+            BASE_URL: make_response(
+                url=f"{BASE_URL}/", body=HOME_HTML_WITH_JSON, content_type="text/html"
+            ),
+        }
+    )
+    client = KidsnoteClient(session=session, delay=0)
+    assert client.children()[0]["name"] == "API에서옴"
+
+
+def test_logged_out_page_yields_no_children():
+    client = KidsnoteClient(session=_home(LOGIN_HTML), delay=0)
+    assert client.children() == []
+    assert client.is_authenticated() is False
+
+
+def test_balanced_slice_handles_nesting_and_strings():
+    from kidscraw.client import _balanced_slice
+
+    text = '{"children":[{"a":[1,2]},{"b":"]잘못된괄호["}]}'
+    start = text.index("[")
+    assert _balanced_slice(text, start, "[", "]") == '[{"a":[1,2]},{"b":"]잘못된괄호["}]'
+    assert _balanced_slice(text, 0, "[", "]") is None
+    assert _balanced_slice("[1,2", 0, "[", "]") is None

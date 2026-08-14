@@ -163,12 +163,26 @@ def run_doctor(
         break
 
     if me is None:
-        diag.fail(
-            "내 정보 엔드포인트를 하나도 못 찾았습니다",
-            "kidscraw/client.py 의 ME_URL_CANDIDATES 에 실제 URL을 추가해야 합니다. "
-            "브라우저 개발자도구 Network 탭에서 로그인 직후 호출되는 /api/ 주소를 확인해 주세요.",
-        )
-        return diag
+        # JSON API가 안 되더라도 웹페이지에서 아이 ID만 건지면 수집은 굴러간다.
+        salvaged = []
+        try:
+            salvaged = client.children()
+        except KidsnoteError:
+            pass
+        if salvaged:
+            diag.warn(
+                f"내 정보 API는 못 찾았지만 웹페이지에서 아이 {len(salvaged)}명을 찾았습니다 "
+                "(수집은 가능합니다)",
+                "kidscraw/client.py 의 ME_URL_CANDIDATES 에 실제 주소를 넣으면 더 안정적입니다. "
+                "브라우저 개발자도구 Network 탭에서 로그인 직후 호출되는 /api/ 주소를 확인해 주세요.",
+            )
+        else:
+            diag.fail(
+                "내 정보 엔드포인트를 하나도 못 찾았습니다",
+                "kidscraw/client.py 의 ME_URL_CANDIDATES 에 실제 URL을 추가해야 합니다. "
+                "브라우저 개발자도구 Network 탭에서 로그인 직후 호출되는 /api/ 주소를 확인해 주세요.",
+            )
+            return diag
 
     # ---- 2. 아이 목록 --------------------------------------------------
     diag.say()
