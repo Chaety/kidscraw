@@ -660,7 +660,7 @@ def test_cursor_token_is_sent_as_a_query_parameter():
     def handler(url, kwargs):
         params = dict(kwargs.get("params") or {})
         requests_seen.append(params)
-        if params.get("cursor") == token:
+        if params.get("page") == token:
             return make_response(
                 url=url, body=json.dumps({"next": None, "results": [{"id": 2}]})
             )
@@ -675,7 +675,7 @@ def test_cursor_token_is_sent_as_a_query_parameter():
     assert ids == [1, 2]
 
     second = requests_seen[-1]
-    assert second["cursor"] == token
+    assert second["page"] == token
     assert second["page_size"] == 20        # 나머지 파라미터도 유지되어야 한다
     assert second["tz"] == "Asia/Seoul"
     assert second["child"] == "777"
@@ -738,8 +738,8 @@ def test_next_request_forms():
 
     assert _next_request(base, params, "https://x/y") == ("https://x/y", None)
     assert _next_request(base, params, "/a/b") == (f"{BASE_URL}/a/b", None)
-    assert _next_request(base, params, "TOKEN") == (base, {"page_size": 30, "cursor": "TOKEN"})
-    assert _next_request(base, params, "TOKEN", "page")[1]["page"] == "TOKEN"
+    assert _next_request(base, params, "TOKEN") == (base, {"page_size": 30, "page": "TOKEN"})
+    assert _next_request(base, params, "TOKEN", "cursor")[1]["cursor"] == "TOKEN"
 
 
 def test_albums_use_their_own_api_version():
@@ -787,25 +787,32 @@ def paged_server(param: str, pages: list[list[int]], token: str = "TOK"):
     return handler
 
 
-def test_cursor_param_name_is_discovered():
-    """'cursor' 로 안 넘어가면 다른 이름을 시도한다."""
-    session = FakeSession({"/reports/": paged_server("page", [[1, 2], [3, 4]])})
+def test_page_is_the_default_cursor_param():
+    """실제 키즈노트가 쓰는 이름. 첫 시도에 맞아야 헛걸음이 없다."""
+    from kidscraw.client import CURSOR_PARAM
+
+    assert CURSOR_PARAM == "page"
+
+
+def test_cursor_param_name_is_discovered_when_the_default_fails():
+    """서버가 다른 이름을 쓰면 찾아낸다."""
+    session = FakeSession({"/reports/": paged_server("c", [[1, 2], [3, 4]])})
     client = KidsnoteClient(session=session, delay=0)
 
     ids = [item["id"] for item in client.iter_entries("777", "reports")]
     assert ids == [1, 2, 3, 4]
-    assert client._cursor_param == "page"
+    assert client._cursor_param == "c"
 
 
 def test_discovered_name_is_reused():
-    session = FakeSession({"/reports/": paged_server("page", [[1, 2], [3, 4]])})
+    session = FakeSession({"/reports/": paged_server("c", [[1, 2], [3, 4]])})
     client = KidsnoteClient(session=session, delay=0)
     list(client.iter_entries("777", "reports"))
 
     session.calls.clear()
     list(client.iter_entries("777", "reports"))
-    used = [dict(c[2].get("params") or {}) for c in session.calls]
-    assert not any("cursor" in p for p in used), "이미 찾은 이름을 두고 또 헤맵니다"
+    used = [dict(call[2].get("params") or {}) for call in session.calls]
+    assert not any("page" in p and p.get("page") for p in used), "찾은 이름을 두고 또 헤맵니다"
 
 
 def test_repeated_items_are_never_yielded_twice():

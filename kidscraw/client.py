@@ -103,9 +103,11 @@ KIND_PATH_CANDIDATES = {
 KIND_PATHS = {kind: paths[0] for kind, paths in KIND_PATH_CANDIDATES.items()}
 
 # 다음 페이지를 가리키는 커서를 담는 쿼리 파라미터.
-# 서버마다 이름이 달라서 추측하지 않고, 실제로 페이지가 넘어가는 이름을 찾아 쓴다.
-CURSOR_PARAM = "cursor"
-CURSOR_PARAM_CANDIDATES = ("cursor", "page", "c", "next", "next_cursor", "offset")
+#   ?page=cD0yMDI2LTA3LTMwKzA2JTNBMDIlM0EwNy44Mjc1NDUlMkIwMCUzQTAw&page_size=12&...
+# 토큰 자체는 Django REST 커서 형식(p=<시각>)인데 이름은 'cursor' 가 아니라 'page' 다.
+# 그래도 서버가 바뀔 수 있으니, 넘어가지 않으면 다른 이름을 시도한다.
+CURSOR_PARAM = "page"
+CURSOR_PARAM_CANDIDATES = ("page", "cursor", "c", "next", "next_cursor", "offset")
 
 # 어린이집(center)·반(cls) 을 함께 보내면 서버가 '지금 반'으로 걸러 버린다.
 # 추억보기(kapi)는 이 값 없이 아이의 전체 기록을 주므로 아무 데도 붙이지 않는다.
