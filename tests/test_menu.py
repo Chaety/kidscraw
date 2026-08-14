@@ -458,34 +458,69 @@ def test_update_without_git_points_to_the_installer(monkeypatch, cfg, tmp_path, 
     assert "git-scm.com" in capsys.readouterr().out
 
 
-def test_adopt_git_moves_the_repository_in(monkeypatch, tmp_path, capsys):
+def test_adopt_git_sets_up_the_repo_in_place(monkeypatch, tmp_path, capsys):
+    """임시 폴더에 clone 후 .git 을 옮기면 윈도우에서 막힌다. 제자리에서 해야 한다."""
     root = tmp_path / "install"
     (root / "kidscraw").mkdir(parents=True)
-    (root / "data").mkdir()
-    (root / "data" / "keep.db").write_bytes(b"keep")
 
-    def fake_clone(cmd, **kw):
-        dest = Path(cmd[-1])
-        (dest / "kidscraw").mkdir(parents=True)
-        (dest / "kidscraw" / "__init__.py").write_bytes(b'__version__ = "9.9.9"\n')
-        (dest / ".git").mkdir()
-        (dest / ".git" / "config").write_bytes(b"[core]\n")
+    ran: list[list[str]] = []
+
+    def fake_git(cmd, **kw):
+        ran.append(cmd)
+        assert kw.get("cwd") == root, "git 을 설치 폴더에서 돌려야 합니다"
         return type("R", (), {"returncode": 0})()
 
-    monkeypatch.setattr("subprocess.run", fake_clone)
+    monkeypatch.setattr("subprocess.run", fake_git)
     assert menu._adopt_git(root) == 0
 
-    assert (root / ".git" / "config").is_file(), "git 저장소로 바뀌지 않았습니다"
-    assert (root / "kidscraw" / "__init__.py").read_bytes() == b'__version__ = "9.9.9"\n'
-    assert (root / "data" / "keep.db").read_bytes() == b"keep"
+    verbs = [cmd[1] for cmd in ran]
+    assert verbs[0] == "init"
+    assert "fetch" in verbs and "checkout" in verbs
+    # 임시 폴더로 clone 하지 않는다 (.git 이동이 윈도우에서 거부되므로)
+    assert not any(cmd[1] == "clone" for cmd in ran)
+
+    checkout = next(cmd for cmd in ran if cmd[1] == "checkout")
+    assert "-f" in checkout, "ZIP 으로 풀어 둔 파일 위에 덮어쓰려면 -f 가 필요합니다"
     assert "다음부터는 9번만" in capsys.readouterr().out
 
 
-def test_adopt_git_reports_a_failed_clone(monkeypatch, tmp_path, capsys):
+def test_adopt_git_skips_init_when_already_a_repo(monkeypatch, tmp_path):
+    root = tmp_path / "install"
+    (root / ".git").mkdir(parents=True)
+
+    ran: list[list[str]] = []
+    monkeypatch.setattr(
+        "subprocess.run",
+        lambda cmd, **kw: ran.append(cmd) or type("R", (), {"returncode": 0})(),
+    )
+    menu._adopt_git(root)
+    assert not any(cmd[1] == "init" for cmd in ran)
+
+
+def test_adopt_git_warns_when_the_launcher_changed(monkeypatch, tmp_path, capsys):
     root = tmp_path / "install"
     root.mkdir()
-    monkeypatch.setattr(
-        "subprocess.run", lambda cmd, **kw: type("R", (), {"returncode": 128})()
-    )
+    launcher = root / "kidscraw-windows.bat"
+    launcher.write_bytes(b"old\r\n")
+
+    def fake_git(cmd, **kw):
+        if cmd[1] == "checkout":
+            launcher.write_bytes(b"new\r\n")
+        return type("R", (), {"returncode": 0})()
+
+    monkeypatch.setattr("subprocess.run", fake_git)
+    menu._adopt_git(root)
+    assert "새로 실행" in capsys.readouterr().out
+
+
+def test_adopt_git_reports_a_failed_fetch(monkeypatch, tmp_path, capsys):
+    root = tmp_path / "install"
+    root.mkdir()
+
+    def fake_git(cmd, **kw):
+        code = 128 if cmd[1] == "fetch" else 0
+        return type("R", (), {"returncode": code})()
+
+    monkeypatch.setattr("subprocess.run", fake_git)
     assert menu._adopt_git(root) == 1
     assert menu.ZIP_URL in capsys.readouterr().out

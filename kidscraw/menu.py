@@ -247,35 +247,50 @@ def _update_from_zip(root: Path) -> int:
 
 
 def _adopt_git(root: Path) -> int:
-    """ZIP 으로 받아 둔 폴더를 git 체크아웃으로 바꾼다.
+    """이 폴더를 **제자리에서** git 체크아웃으로 만든다.
 
-    한 번 해 두면 다음부터는 git pull 로 조용히 업데이트된다. 비공개
-    저장소라도 윈도우 자격 증명 관리자가 인증을 기억해 준다.
+    임시 폴더에 clone 한 뒤 .git 을 옮기는 방식은 윈도우에서 막힌다. git 이
+    pack 파일을 읽기 전용으로 만들어 두기 때문에 이동·삭제가 거부된다
+    (WinError 5). 그래서 옮기지 않고 여기서 바로 init·fetch 한다.
+
+    data/ 와 config.toml 은 .gitignore 에 있어 checkout 이 건드리지 않는다.
     """
-    import shutil
     import subprocess
-    import tempfile
 
-    with tempfile.TemporaryDirectory() as tmp:
-        clone = Path(tmp) / "kidscraw"
-        result = subprocess.run(
-            ["git", "clone", "--branch", BRANCH, "--depth", "1", REPO_URL, str(clone)]
-        )
-        if result.returncode != 0 or not (clone / "kidscraw" / "__init__.py").is_file():
-            print()
-            print("  git 으로도 받지 못했습니다.")
-            print("  GitHub 에 로그인한 브라우저로 ZIP 을 받아 덮어써 주세요:")
-            print(f"    {ZIP_URL}")
-            return 1
+    launcher = root / "kidscraw-windows.bat"
+    before = launcher.read_bytes() if launcher.is_file() else None
 
-        copied, launcher_changed = _overlay(clone, root)
-        if (clone / ".git").is_dir() and not (root / ".git").exists():
-            shutil.move(str(clone / ".git"), str(root / ".git"))
+    def run(*args: str, check: bool = True) -> bool:
+        result = subprocess.run(["git", *args], cwd=root)
+        if result.returncode != 0 and check:
+            return False
+        return True
 
-    print(f"  파일 {copied}개를 갱신했습니다.")
+    if not (root / ".git").is_dir() and not run("init", "-q"):
+        print("  git 저장소로 만들지 못했습니다.")
+        return 1
+
+    run("remote", "add", "origin", REPO_URL, check=False)
+    run("remote", "set-url", "origin", REPO_URL, check=False)
+
+    print("  최신 코드를 받는 중... (비공개 저장소라면 GitHub 로그인 창이 뜹니다)")
+    if not run("fetch", "--depth", "1", "origin", BRANCH):
+        print()
+        print("  받지 못했습니다. GitHub 에 로그인한 브라우저로 ZIP 을 받아")
+        print(f"  덮어써 주세요:\n    {ZIP_URL}")
+        return 1
+
+    # -f 로 덮어써야 ZIP 으로 풀어 둔 파일들 위에 올라간다.
+    # .gitignore 에 있는 data/, config.toml 은 그대로 남는다.
+    if not run("checkout", "-f", "-B", BRANCH, "FETCH_HEAD"):
+        print("  코드를 갈아 끼우지 못했습니다.")
+        return 1
+
     print("  이제 이 폴더가 git 저장소라, 다음부터는 9번만 누르면 됩니다.")
-    if launcher_changed:
-        print("  ! 실행기(kidscraw-windows.bat) 는 실행 중이라 그대로 두었습니다.")
+    if before is not None and launcher.is_file() and launcher.read_bytes() != before:
+        print()
+        print("  ! 실행기(kidscraw-windows.bat) 도 바뀌었습니다.")
+        print("    지금 창을 닫고 새로 실행해 주세요.")
     return 0
 
 
