@@ -164,3 +164,32 @@ def test_download_explains_how_to_do_it_by_hand(tmp_path: Path, monkeypatch):
 def test_engine_without_models_is_not_available(tmp_path: Path):
     engine = faces.FaceEngine(tmp_path)
     assert engine.available is False
+
+
+# ----------------------------------------------------------------------
+# 필요한 것 먼저 챙기기
+# ----------------------------------------------------------------------
+
+
+def test_install_opencv_reports_success(monkeypatch):
+    class Done:
+        returncode = 0
+
+    monkeypatch.setattr("subprocess.run", lambda *a, **k: Done())
+    monkeypatch.setattr(faces, "opencv_available", lambda: True)
+
+    messages: list[str] = []
+    assert faces.install_opencv(messages.append) is True
+    assert any("설치했습니다" in message for message in messages)
+
+
+def test_install_opencv_reports_failure(monkeypatch):
+    class Failed:
+        returncode = 1
+
+    monkeypatch.setattr("subprocess.run", lambda *a, **k: Failed())
+    monkeypatch.setattr(faces, "opencv_available", lambda: False)
+
+    messages: list[str] = []
+    assert faces.install_opencv(messages.append) is False
+    assert any("설치하지 못했습니다" in message for message in messages)

@@ -457,8 +457,26 @@ def cmd_grade(args: argparse.Namespace, cfg: Config) -> int:
 
 def _find_our_child(store, cfg: Config, args) -> int:
     """얼굴을 알아보고 '우리 아이'를 정한다. 모델이 없으면 내려받는다."""
-    from kidscraw.faces import FaceEngine, FaceError, download_models, models_ready
+    from kidscraw.faces import (
+        FaceEngine,
+        FaceError,
+        download_models,
+        install_opencv,
+        models_ready,
+        opencv_available,
+    )
     from kidscraw.grading import find_people
+
+    # 없는 걸 먼저 챙긴다. 40MB 받고 사진 수천 장을 훑은 뒤에
+    # "opencv 가 없습니다" 라고 하면 그 시간이 통째로 헛수고가 된다.
+    if not opencv_available() and not install_opencv():
+        print(
+            "\n얼굴 알아보기에는 opencv 가 필요합니다.\n"
+            "  명령 창에서 직접 설치해 보세요:\n"
+            "    pip install opencv-python-headless",
+            file=sys.stderr,
+        )
+        return 1
 
     model_dir = cfg.data_dir / "models"
     if not models_ready(model_dir):
@@ -471,6 +489,11 @@ def _find_our_child(store, cfg: Config, args) -> int:
             return 1
 
     engine = FaceEngine(model_dir)
+    if not engine.available:
+        print("얼굴 모델을 열지 못했습니다. 모델 파일을 지우고 다시 시도해 보세요:")
+        print(f"  {model_dir}")
+        return 1
+
     try:
         people = find_people(
             store, engine=engine, child_id=args.child, force=args.force,

@@ -89,6 +89,43 @@ class FaceError(Exception):
 
 
 # ----------------------------------------------------------------------
+# opencv 챙기기
+# ----------------------------------------------------------------------
+
+OPENCV_PACKAGE = "opencv-python-headless"
+
+
+def opencv_available() -> bool:
+    try:
+        import cv2  # noqa: F401
+    except ImportError:
+        return False
+    return True
+
+
+def install_opencv(report: Reporter = print) -> bool:
+    """얼굴 알아보기에 필요한 opencv 를 대신 설치한다.
+
+    "pip install 하세요" 라고 알려 주고 끝내면, 배치 파일을 더블클릭해서 쓰는
+    분에게는 막다른 길이다. 어차피 이 기능을 켠 김에 여기서 깔아 준다.
+    """
+    import importlib
+    import subprocess
+    import sys
+
+    report(f"  {OPENCV_PACKAGE} 를 설치합니다... (약 40MB, 1~2분)")
+    result = subprocess.run(
+        [sys.executable, "-m", "pip", "install", "--quiet", OPENCV_PACKAGE]
+    )
+    importlib.invalidate_caches()
+    if result.returncode == 0 and opencv_available():
+        report("  설치했습니다.")
+        return True
+    report("  설치하지 못했습니다.")
+    return False
+
+
+# ----------------------------------------------------------------------
 # 모델 파일 챙기기
 # ----------------------------------------------------------------------
 

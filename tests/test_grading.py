@@ -367,3 +367,28 @@ def test_face_thumbnail_survives_a_bad_box(populated_store: Storage):
 
     good = {"path": path, "x": 40, "y": 30, "w": 150, "h": 150}
     assert _face_thumb(populated_store, good).startswith("data:image/jpeg;base64,")
+
+
+def test_missing_opencv_is_caught_before_the_long_scan(populated_store, tmp_path, monkeypatch, capsys):
+    """40MB 받고 사진 수천 장을 훑은 뒤에 'opencv 없음' 이라고 하면 안 된다."""
+    from types import SimpleNamespace
+
+    import kidscraw.cli as cli
+    from kidscraw import faces as faces_mod
+    from kidscraw.config import Config
+
+    monkeypatch.setattr(faces_mod, "opencv_available", lambda: False)
+    monkeypatch.setattr(faces_mod, "install_opencv", lambda *a, **k: False)
+
+    downloaded: list[str] = []
+    monkeypatch.setattr(
+        faces_mod, "download_models", lambda *a, **k: downloaded.append("받음")
+    )
+
+    cfg = Config()
+    cfg.data_dir = tmp_path
+    args = SimpleNamespace(child=None, force=False, who=None)
+
+    assert cli._find_our_child(populated_store, cfg, args) == 1
+    assert downloaded == [], "opencv 도 없는데 모델부터 받았습니다"
+    assert "opencv" in capsys.readouterr().err

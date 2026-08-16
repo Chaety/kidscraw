@@ -262,8 +262,8 @@ kidscraw book --grade a --only-child   # 우리 아이가 나온 A급 사진만
 
 - 처음 한 번 얼굴 인식 모델 두 개(약 40MB)를 내려받아 `data/models/` 에 둡니다.
   받는 곳은 OpenCV 공식 모델 저장소(opencv_zoo)이고, **사진은 PC 밖으로 나가지 않습니다.**
-- `opencv-python-headless` 가 필요합니다: `pip install "kidscraw[faces]"` 또는
-  `pip install opencv-python-headless`
+- `opencv-python-headless` 도 필요한데, 없으면 **자동으로 설치합니다**
+  (직접 하시려면 `pip install "kidscraw[faces]"`)
 - 자동으로 정한 아이가 틀렸으면 `data/사진등급.html` 의 **사람별 얼굴**에서 번호를 확인해
   `kidscraw grade --people --who 3` 처럼 바꿉니다.
 - 다시 매기기: `kidscraw grade --people --force`
