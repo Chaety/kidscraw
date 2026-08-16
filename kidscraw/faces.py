@@ -254,6 +254,8 @@ class FaceEngine:
         if not models_ready(self.model_dir):
             raise FaceError("얼굴 모델 파일이 아직 없습니다.")
 
+        _quiet_opencv(cv2)
+
         try:
             detector = cv2.FaceDetectorYN.create(
                 str(DETECTOR.path(self.model_dir)), "", (320, 320),
@@ -269,7 +271,7 @@ class FaceEngine:
         self._detector = detector
         self._recognizer = recognizer
 
-    def faces(self, image_path: Path, *, max_side: int = 1024) -> list[FaceRecord]:
+    def faces(self, image_path: Path, *, max_side: int = 1024) -> list[FaceRecord]:  # noqa: D401
         """사진 한 장에서 얼굴들을 찾아 생김새 숫자로 바꾼다."""
         self._load()
         cv2 = self._cv2
@@ -306,6 +308,19 @@ class FaceEngine:
                 )
             )
         return out
+
+
+def _quiet_opencv(cv2: Any) -> None:
+    """opencv 5 가 모델을 열 때마다 찍는 안내문을 지운다.
+
+    "Targets are not supported by the new graph engine for now" 는 가속 타깃
+    지정이 무시된다는 뜻일 뿐, 결과에는 영향이 없다. 사용자에게는 오류처럼
+    보이므로 조용히 시킨다.
+    """
+    try:
+        cv2.utils.logging.setLogLevel(cv2.utils.logging.LOG_LEVEL_ERROR)
+    except Exception:
+        pass
 
 
 # ----------------------------------------------------------------------

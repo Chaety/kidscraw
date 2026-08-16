@@ -185,7 +185,14 @@ def find_people(
     already = set() if force else store.scanned_photos()
     todo = [row for row in rows if (row["entry_uid"], row["idx"]) not in already]
     if todo:
-        report(f"사진 {len(todo)}장에서 얼굴을 찾습니다... (사진이 많으면 오래 걸립니다)")
+        done_before = len(rows) - len(todo)
+        if done_before:
+            report(f"이미 본 사진 {done_before}장은 건너뜁니다.")
+        report(f"사진 {len(todo)}장에서 얼굴을 찾습니다... (중간에 멈춰도 이어서 합니다)")
+
+    import time
+
+    started = time.monotonic()
 
     for position, row in enumerate(todo, start=1):
         found = engine.faces(store.media_dir / row["path"])
@@ -206,9 +213,11 @@ def find_people(
         )
         store.mark_face_scan(row["entry_uid"], row["idx"], len(found))
         result.scanned += 1
-        if position % 100 == 0:
+        # 자주 저장해 둔다. 중간에 멈추면 여기까지는 다시 안 봐도 된다.
+        if position % 20 == 0:
             store.conn.commit()
-            report(f"  {position}/{len(todo)}장...")
+        if position % 100 == 0:
+            report(f"  {position}/{len(todo)}장{_eta(started, position, len(todo))}")
     store.conn.commit()
 
     all_faces = store.all_faces()
@@ -248,6 +257,19 @@ def find_people(
     result.subject_photos = len({(uid, idx) for uid, idx, _ in chosen.faces})
     store.set_meta(SUBJECT_KEY, str(chosen.id))
     return result
+
+
+def _eta(started: float, done: int, total: int) -> str:
+    """남은 시간을 어림해 준다. 수천 장이면 얼마나 기다려야 하는지 알아야 한다."""
+    import time
+
+    if done <= 0 or done >= total:
+        return "..."
+    spent = time.monotonic() - started
+    remaining = spent / done * (total - done)
+    if remaining < 90:
+        return f"...  (남은 시간 약 {round(remaining)}초)"
+    return f"...  (남은 시간 약 {round(remaining / 60)}분)"
 
 
 def subject_person(store: Storage) -> int | None:

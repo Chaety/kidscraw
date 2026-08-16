@@ -392,3 +392,31 @@ def test_missing_opencv_is_caught_before_the_long_scan(populated_store, tmp_path
     assert cli._find_our_child(populated_store, cfg, args) == 1
     assert downloaded == [], "opencv 도 없는데 모델부터 받았습니다"
     assert "opencv" in capsys.readouterr().err
+
+
+def test_progress_tells_how_long_is_left(populated_store: Storage):
+    from kidscraw.grading import _eta
+
+    assert "초" in _eta(0.0, 1, 10) or "분" in _eta(0.0, 1, 10)
+    assert _eta(0.0, 0, 10) == "..."
+    assert _eta(0.0, 10, 10) == "..."
+
+
+def test_scanning_saves_often_enough_to_resume(populated_store: Storage, monkeypatch):
+    """중간에 멈춰도 본 만큼은 남아 있어야 한다."""
+    from kidscraw.grading import find_people
+
+    for idx in range(30):
+        _add_named_photo(populated_store, "reports:1000", idx, "mine", seed=idx)
+
+    class Stops(FakeEngine):
+        def faces(self, path):
+            if len(self.seen) >= 25:
+                raise KeyboardInterrupt
+            return super().faces(path)
+
+    with pytest.raises(KeyboardInterrupt):
+        find_people(populated_store, engine=Stops(), report=lambda _: None)
+
+    saved = populated_store.conn.execute("SELECT COUNT(*) AS n FROM face_scan").fetchone()["n"]
+    assert saved >= 20, f"저장된 게 {saved}장뿐입니다 (다시 다 봐야 합니다)"
