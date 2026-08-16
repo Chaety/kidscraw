@@ -32,14 +32,27 @@ MIN_DETECTION_SCORE = 0.75
 
 @dataclass(frozen=True)
 class ModelFile:
-    """내려받아야 하는 모델 파일 하나."""
+    """내려받아야 하는 모델 파일 하나.
+
+    크기와 sha256 은 opencv_zoo 저장소의 git-lfs 기록에서 가져온 값이다.
+    받은 파일이 이것과 다르면 쓰지 않는다 (중간에 끊겼거나 엉뚱한 게 왔거나).
+    """
 
     name: str
     urls: tuple[str, ...]
-    min_bytes: int
+    size: int
+    sha256: str
 
     def path(self, model_dir: Path) -> Path:
         return Path(model_dir) / self.name
+
+    def matches(self, path: Path) -> bool:
+        try:
+            if path.stat().st_size != self.size:
+                return False
+        except OSError:
+            return False
+        return _sha256(path) == self.sha256
 
 
 _ZOO = "opencv/opencv_zoo"
@@ -59,12 +72,14 @@ def _zoo_urls(folder: str, name: str) -> tuple[str, ...]:
 DETECTOR = ModelFile(
     "face_detection_yunet_2023mar.onnx",
     _zoo_urls("face_detection_yunet", "face_detection_yunet_2023mar.onnx"),
-    min_bytes=100_000,
+    size=232_589,
+    sha256="8f2383e4dd3cfbb4553ea8718107fc0423210dc964f9f4280604804ed2552fa4",
 )
 RECOGNIZER = ModelFile(
     "face_recognition_sface_2021dec.onnx",
     _zoo_urls("face_recognition_sface", "face_recognition_sface_2021dec.onnx"),
-    min_bytes=10_000_000,
+    size=38_696_353,
+    sha256="0ba9fbfa01b5270c96627c4ef784da859931e02f04419c829e83484087c34e79",
 )
 MODELS = (DETECTOR, RECOGNIZER)
 
@@ -79,14 +94,25 @@ class FaceError(Exception):
 
 
 def models_ready(model_dir: Path) -> bool:
-    return all(_looks_complete(model.path(model_dir), model) for model in MODELS)
+    """모델이 갖춰졌는지. 크기만 빠르게 본다 (내용 검사는 받을 때 한 번)."""
+    return all(_right_size(model.path(model_dir), model) for model in MODELS)
 
 
-def _looks_complete(path: Path, model: ModelFile) -> bool:
+def _right_size(path: Path, model: ModelFile) -> bool:
     try:
-        return path.is_file() and path.stat().st_size >= model.min_bytes
+        return path.is_file() and path.stat().st_size == model.size
     except OSError:
         return False
+
+
+def _sha256(path: Path) -> str:
+    import hashlib
+
+    digest = hashlib.sha256()
+    with path.open("rb") as fh:
+        for chunk in iter(lambda: fh.read(1024 * 256), b""):
+            digest.update(chunk)
+    return digest.hexdigest()
 
 
 def download_models(model_dir: Path, *, report: Reporter = print) -> None:
@@ -96,15 +122,17 @@ def download_models(model_dir: Path, *, report: Reporter = print) -> None:
 
     for model in MODELS:
         target = model.path(model_dir)
-        if _looks_complete(target, model):
+        if _right_size(target, model):
             continue
-        report(f"  {model.name} 내려받는 중... ({model.min_bytes // 1_000_000 or 1}MB 이상)")
+        megabytes = max(1, round(model.size / 1_000_000))
+        report(f"  {model.name} 내려받는 중... (약 {megabytes}MB)")
         if not _download_one(model, target):
             raise FaceError(
                 f"{model.name} 을 내려받지 못했습니다.\n"
                 f"  브라우저로 아래 주소를 열어 파일을 받은 뒤,\n"
                 f"    {model.urls[0]}\n"
-                f"  이 폴더에 넣어 주세요:\n    {model_dir}"
+                f"  이 폴더에 넣어 주세요:\n    {model_dir}\n"
+                f"  (받은 파일 크기가 {model.size:,}바이트여야 합니다)"
             )
         report(f"  {model.name} 준비됨")
 
@@ -125,7 +153,8 @@ def _download_one(model: ModelFile, target: Path) -> bool:
             partial.unlink(missing_ok=True)
             continue
 
-        if _is_lfs_pointer(partial) or partial.stat().st_size < model.min_bytes:
+        # git-lfs 안내문이 대신 오거나, 중간에 끊겼거나, 엉뚱한 파일일 수 있다.
+        if _is_lfs_pointer(partial) or not model.matches(partial):
             partial.unlink(missing_ok=True)
             continue
 

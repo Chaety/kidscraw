@@ -91,20 +91,53 @@ def test_main_person_of_nothing_is_none():
 # ----------------------------------------------------------------------
 
 
+def _fake_model(path: Path, size: int) -> None:
+    """크기만 맞춘 빈 파일 (내용까지 만들 필요는 없다)."""
+    with path.open("wb") as fh:
+        fh.truncate(size)
+
+
 def test_models_ready_needs_both_files(tmp_path: Path):
     assert faces.models_ready(tmp_path) is False
 
-    (tmp_path / faces.DETECTOR.name).write_bytes(b"x" * faces.DETECTOR.min_bytes)
+    _fake_model(tmp_path / faces.DETECTOR.name, faces.DETECTOR.size)
     assert faces.models_ready(tmp_path) is False
 
-    (tmp_path / faces.RECOGNIZER.name).write_bytes(b"x" * faces.RECOGNIZER.min_bytes)
+    _fake_model(tmp_path / faces.RECOGNIZER.name, faces.RECOGNIZER.size)
     assert faces.models_ready(tmp_path) is True
 
 
 def test_a_truncated_model_does_not_count(tmp_path: Path):
-    (tmp_path / faces.DETECTOR.name).write_bytes(b"x" * 100)
-    (tmp_path / faces.RECOGNIZER.name).write_bytes(b"x" * 100)
+    _fake_model(tmp_path / faces.DETECTOR.name, faces.DETECTOR.size - 1)
+    _fake_model(tmp_path / faces.RECOGNIZER.name, faces.RECOGNIZER.size)
     assert faces.models_ready(tmp_path) is False
+
+
+def test_a_wrong_file_of_the_right_size_is_rejected(tmp_path: Path, monkeypatch):
+    """크기만 맞고 내용이 다른 파일(오류 페이지 등)을 모델로 쓰면 안 된다."""
+    target = tmp_path / faces.DETECTOR.name
+
+    class Response:
+        def __init__(self): self.left = 1
+        def read(self, *_):
+            if not self.left:
+                return b""
+            self.left = 0
+            return b"\x00" * faces.DETECTOR.size
+        def __enter__(self): return self
+        def __exit__(self, *a): return False
+
+    monkeypatch.setattr("urllib.request.urlopen", lambda *a, **k: Response())
+    assert faces._download_one(faces.DETECTOR, target) is False
+    assert not target.exists()
+
+
+def test_the_pinned_hashes_are_the_ones_from_opencv_zoo():
+    """opencv_zoo 의 git-lfs 기록에 적힌 값. 바뀌면 확인이 필요하다."""
+    assert faces.DETECTOR.size == 232_589
+    assert faces.DETECTOR.sha256.startswith("8f2383e4")
+    assert faces.RECOGNIZER.size == 38_696_353
+    assert faces.RECOGNIZER.sha256.startswith("0ba9fbfa")
 
 
 def test_git_lfs_pointer_is_rejected(tmp_path: Path, monkeypatch):
