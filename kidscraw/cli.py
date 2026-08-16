@@ -212,6 +212,7 @@ def cmd_book(args: argparse.Namespace, cfg: Config) -> int:
             videos=cfg.book_videos,
             grades=getattr(args, "grade", "") or cfg.photo_grade,
             best_only=getattr(args, "best", False) or cfg.best_only,
+            subject_only=getattr(args, "only_child", False) or cfg.only_child,
         )
 
     print(f"책을 만들었습니다: {result.output}")
@@ -256,6 +257,7 @@ def _build_split_books(args, cfg: Config, build_book, list_periods, period_bound
                 videos=cfg.book_videos,
                 grades=getattr(args, "grade", "") or cfg.photo_grade,
                 best_only=getattr(args, "best", False) or cfg.best_only,
+                subject_only=getattr(args, "only_child", False) or cfg.only_child,
             )
             made.append((period, result))
             print(f"  · {period['label']:<14} 글 {result.entries}편 · {result.pages}쪽  → {out_dir}")
@@ -328,6 +330,7 @@ def cmd_pdf(args: argparse.Namespace, cfg: Config) -> int:
                 page_size=args.page_size,
                 grades=getattr(args, "grade", "") or cfg.photo_grade,
                 best_only=getattr(args, "best", False) or cfg.best_only,
+                subject_only=getattr(args, "only_child", False) or cfg.only_child,
             )
         except PdfError as exc:
             print(f"오류: {exc}", file=sys.stderr)
@@ -378,6 +381,7 @@ def _build_split_pdfs(args, cfg: Config) -> int:
                     page_size=args.page_size,
                     grades=getattr(args, "grade", "") or cfg.photo_grade,
                     best_only=getattr(args, "best", False) or cfg.best_only,
+                    subject_only=getattr(args, "only_child", False) or cfg.only_child,
                 )
             except PdfError as exc:
                 failed += 1
@@ -400,9 +404,13 @@ def _safe_name(label: str) -> str:
 
 def cmd_grade(args: argparse.Namespace, cfg: Config) -> int:
     """사진에 등급을 매긴다 (비슷한 사진 묶고, 잘 나온 것 고르기)."""
-    from kidscraw.grading import grade_library, write_report
+    from kidscraw.grading import find_people, grade_library, write_report
 
     with open_store(cfg) as store:
+        if args.people:
+            if _find_our_child(store, cfg, args) != 0:
+                return 1
+
         result = grade_library(
             store,
             child_id=args.child,
@@ -427,6 +435,14 @@ def cmd_grade(args: argparse.Namespace, cfg: Config) -> int:
         if result.unreadable:
             print(f"  열지 못한 사진 {result.unreadable}장")
 
+        if result.subject is not None:
+            print(
+                f"  우리 아이가 나온 사진 {result.with_subject}장 "
+                f"(사람 번호 {result.subject})"
+            )
+        elif result.with_faces:
+            print(f"  얼굴이 보이는 사진 {result.with_faces}장")
+
         out_path = Path(args.out) if args.out else cfg.data_dir / "사진등급.html"
         shown = write_report(store, out_path)
 
@@ -436,6 +452,45 @@ def cmd_grade(args: argparse.Namespace, cfg: Config) -> int:
     print("묶음마다 한 장만:  kidscraw book --best")
     if args.open:
         webbrowser.open(out_path.resolve().as_uri())
+    return 0
+
+
+def _find_our_child(store, cfg: Config, args) -> int:
+    """얼굴을 알아보고 '우리 아이'를 정한다. 모델이 없으면 내려받는다."""
+    from kidscraw.faces import FaceEngine, FaceError, download_models, models_ready
+    from kidscraw.grading import find_people
+
+    model_dir = cfg.data_dir / "models"
+    if not models_ready(model_dir):
+        print("얼굴을 알아보려면 모델 파일이 필요합니다 (처음 한 번, 약 40MB).")
+        print(f"  저장 위치: {model_dir}")
+        try:
+            download_models(model_dir)
+        except FaceError as exc:
+            print(f"\n{exc}", file=sys.stderr)
+            return 1
+
+    engine = FaceEngine(model_dir)
+    try:
+        people = find_people(
+            store, engine=engine, child_id=args.child, force=args.force,
+            who=args.who,
+        )
+    except FaceError as exc:
+        print(f"오류: {exc}", file=sys.stderr)
+        return 1
+
+    if people.subject < 0:
+        print("얼굴을 찾지 못해 우리 아이를 정하지 못했습니다.")
+        return 0
+
+    print()
+    print(f"얼굴 {people.faces}개 · 서로 다른 사람 {people.people}명")
+    print(
+        f"  우리 아이 = {people.subject}번 "
+        f"({people.subject_days}일 · 사진 {people.subject_photos}장에 등장)"
+    )
+    print("  다른 사람이면:  kidscraw grade --people --who <번호>  (표에서 번호 확인)")
     return 0
 
 
@@ -654,6 +709,11 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument(
         "--best", action="store_true", help="비슷한 사진 묶음마다 가장 잘 나온 한 장만"
     )
+    p.add_argument(
+        "--only-child",
+        action="store_true",
+        help="우리 아이가 나온 사진만 (먼저 `kidscraw grade --people`)",
+    )
     p.add_argument("--open", action="store_true", help="만든 뒤 브라우저로 열기")
     p.set_defaults(func=cmd_book)
 
@@ -680,6 +740,11 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument(
         "--best", action="store_true", help="비슷한 사진 묶음마다 가장 잘 나온 한 장만"
     )
+    p.add_argument(
+        "--only-child",
+        action="store_true",
+        help="우리 아이가 나온 사진만 (먼저 `kidscraw grade --people`)",
+    )
     p.set_defaults(func=cmd_pdf)
 
     p = sub.add_parser(
@@ -694,6 +759,15 @@ def build_parser() -> argparse.ArgumentParser:
         help="얼마나 닮아야 같은 장면으로 볼지 0~64 (작을수록 엄격, 기본 12)",
     )
     p.add_argument("--out", help="확인용 표를 저장할 파일 (기본: <데이터폴더>/사진등급.html)")
+    p.add_argument(
+        "--people",
+        action="store_true",
+        help="얼굴을 알아봐서 '우리 아이가 잘 나온 사진'을 고른다 "
+        "(처음 한 번 모델 약 40MB 내려받음)",
+    )
+    p.add_argument(
+        "--who", type=int, help="우리 아이의 사람 번호를 직접 지정 (표에서 확인)"
+    )
     p.add_argument("--open", action="store_true", help="만든 뒤 브라우저로 열기")
     p.set_defaults(func=cmd_grade)
 

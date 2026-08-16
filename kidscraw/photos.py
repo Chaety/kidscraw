@@ -49,8 +49,12 @@ class Measure:
     # 얼굴 (얼굴 찾기를 쓸 수 있을 때만)
     looked_for_faces: bool = False
     faces: int = 0
-    face_area: float = 0.0        # 사진 넓이 대비 가장 큰 얼굴 (0~1)
+    face_area: float = 0.0        # 사진 넓이 대비 기준이 되는 얼굴 (0~1)
     face_sharpness: float = 0.0   # 그 얼굴 부분의 선명도
+
+    # 우리 아이 (얼굴 알아보기를 돌렸을 때만)
+    subject_known: bool = False   # 누가 우리 아이인지 알고 보는 중인지
+    has_subject: bool = False     # 이 사진에 우리 아이가 있는지
 
     @property
     def score(self) -> float:
@@ -62,8 +66,18 @@ class Measure:
 # ----------------------------------------------------------------------
 
 
-def measure(path: Path, *, faces: bool = True) -> Measure:
-    """사진 한 장을 연다. 열지 못하면 ok=False 인 빈 결과."""
+def measure(
+    path: Path,
+    *,
+    faces: bool = True,
+    boxes: Sequence[tuple[int, int, int, int]] | None = None,
+    subject_box: tuple[int, int, int, int] | None = None,
+) -> Measure:
+    """사진 한 장을 연다. 열지 못하면 ok=False 인 빈 결과.
+
+    boxes 를 주면(이미 찾아 둔 얼굴 자리) 다시 찾지 않고 그대로 쓴다.
+    subject_box 는 그중 '우리 아이' 얼굴이다. 있으면 그 얼굴을 기준으로 잰다.
+    """
     try:
         from PIL import Image, ImageFilter, ImageStat
     except ImportError:      # pragma: no cover - PIL 없이 쓰는 경우
@@ -97,28 +111,52 @@ def measure(path: Path, *, faces: bool = True) -> Measure:
             trimmed = laplacian
         result.sharpness = ImageStat.Stat(trimmed).var[0]
 
-        if faces and face_finder_available():
-            _measure_faces(result, small, laplacian, ImageStat)
+        if boxes is not None:
+            # 이미 찾아 둔 얼굴 자리는 **원본 크기 기준**이라 줄인 만큼 맞춰 준다
+            ratio = small.width / width if width else 1.0
+            _use_faces(
+                result,
+                small,
+                laplacian,
+                ImageStat,
+                [_scale_box(box, ratio) for box in boxes],
+                _scale_box(subject_box, ratio) if subject_box else None,
+            )
+        elif faces and face_finder_available():
+            _use_faces(result, small, laplacian, ImageStat, find_faces(small), None)
         return result
     except Exception:
         return Measure()
 
 
-def _measure_faces(result: Measure, small: Any, laplacian: Any, ImageStat: Any) -> None:
-    """얼굴을 찾아, **얼굴 부분이** 얼마나 또렷한지 잰다.
+def _scale_box(box: Sequence[int], ratio: float) -> tuple[int, int, int, int]:
+    return tuple(int(round(value * ratio)) for value in box[:4])  # type: ignore[return-value]
+
+
+def _use_faces(
+    result: Measure,
+    small: Any,
+    laplacian: Any,
+    ImageStat: Any,
+    boxes: Sequence[tuple[int, int, int, int]],
+    subject_box: tuple[int, int, int, int] | None,
+) -> None:
+    """**얼굴 자리가** 얼마나 또렷한지 잰다.
 
     책에 싣고 싶은 건 배경이 또렷한 사진이 아니라 아이 얼굴이 또렷한 사진이다.
-    사진 전체의 선명도만 보면, 뒤쪽 교구는 선명하고 아이는 흐린 사진이
-    높은 점수를 받는다. 그래서 얼굴을 찾으면 그 자리를 따로 잰다.
+    사진 전체의 선명도만 보면, 뒤쪽 교구는 선명하고 아이는 흐린 사진이 높은
+    점수를 받는다. 누가 우리 아이인지 아는 경우에는 **그 아이 얼굴**을 잰다.
     """
     result.looked_for_faces = True
-    boxes = find_faces(small)
     result.faces = len(boxes)
-    if not boxes:
+    if not boxes and subject_box is None:
         return
 
+    target = subject_box or max(boxes, key=lambda box: box[2] * box[3])
+    result.has_subject = subject_box is not None
+
     area = small.width * small.height
-    left, top, width, height = max(boxes, key=lambda box: box[2] * box[3])
+    left, top, width, height = target
     result.face_area = (width * height) / area if area else 0.0
 
     patch = laplacian.crop((left, top, left + width, top + height))
@@ -138,7 +176,11 @@ def face_finder_available() -> bool:
 
 
 def _cascades() -> list[Any] | None:
-    """정면·측면 얼굴 검출기. opencv 가 없으면 None."""
+    """정면·측면 얼굴 검출기.
+
+    opencv 4.x 에 딸려 오던 것으로, 5.0 부터는 빠졌다. 없으면 None 이고,
+    그때는 `kidscraw grade --people` (모델 내려받기) 쪽을 쓰면 된다.
+    """
     global _CASCADES
     if _CASCADES is not None:
         return _CASCADES or None
@@ -213,6 +255,8 @@ SHARP_FULL_MARKS = 200.0
 FACE_FULL_MARKS = 0.06
 # 얼굴을 찾았는데 한 명도 없는 사진에 곱하는 값 (배경·교구 사진은 뒤로)
 NO_FACE_PENALTY = 0.72
+# 우리 아이가 안 나온 사진에 곱하는 값 (친구들만 나온 사진은 더 뒤로)
+NO_SUBJECT_PENALTY = 0.5
 
 
 def score_of(m: Measure) -> float:
@@ -259,6 +303,11 @@ def score_of(m: Measure) -> float:
             # 얼굴이 클수록(가까이 찍혔을수록) 최대 15% 가산
             closeness = min(1.0, m.face_area / FACE_FULL_MARKS)
             value *= 1 + 0.15 * closeness
+
+    # 누가 우리 아이인지 아는 경우, 아이가 없는 사진은 크게 내린다.
+    # 친구들만 나온 사진이 A급이 되면 안 된다.
+    if m.subject_known and not m.has_subject:
+        value *= NO_SUBJECT_PENALTY
 
     return round(min(100.0, value), 1)
 
@@ -380,17 +429,21 @@ def allowed_grades(spec: str) -> set[str]:
     return GRADE_SETS[key]
 
 
-def keep(row: Any, *, grades: str = "", best_only: bool = False) -> bool:
+def keep(
+    row: Any, *, grades: str = "", best_only: bool = False, subject_only: bool = False
+) -> bool:
     """이 사진을 책에 실을지.
 
     아직 등급을 매기지 않은 사진은 **그대로 싣는다.** 등급 매기기를 돌리지
     않았다고 해서 책에서 사진이 사라지면 안 된다.
     """
-    if not grades and not best_only:
+    if not grades and not best_only and not subject_only:
         return True
     grade = _column(row, "grade")
     if not grade:
         return True
+    if subject_only and _column(row, "subject") == 0:
+        return False
     if best_only and not _column(row, "pick"):
         return False
     return grade in allowed_grades(grades)

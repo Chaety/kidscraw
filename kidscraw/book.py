@@ -81,6 +81,7 @@ def build_book(
     videos: bool = True,
     grades: str = "",
     best_only: bool = False,
+    subject_only: bool = False,
 ) -> BuildResult:
     out_dir = Path(out_dir)
     out_dir.mkdir(parents=True, exist_ok=True)
@@ -127,6 +128,7 @@ def build_book(
             videos=videos,
             grades=grades,
             best_only=best_only,
+            subject_only=subject_only,
         )
         if not entry_pages:
             continue
@@ -188,6 +190,7 @@ def _entry_pages(
     videos: bool = True,
     grades: str = "",
     best_only: bool = False,
+    subject_only: bool = False,
 ) -> list[dict[str, Any]]:
     media = store.get_media(row["uid"])
     images: list[dict[str, Any]] = []
@@ -198,7 +201,7 @@ def _entry_pages(
             continue
         # 등급을 매겨 뒀다면 고른 것만 싣는다 (매기지 않은 사진은 그대로)
         if item["media_type"] == "image" and not keep_photo(
-            item, grades=grades, best_only=best_only
+            item, grades=grades, best_only=best_only, subject_only=subject_only
         ):
             result.left_out += 1
             continue

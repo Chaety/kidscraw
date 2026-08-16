@@ -86,6 +86,7 @@ CREATE TABLE IF NOT EXISTS photo_grade (
     contrast   REAL,
     faces      INTEGER NOT NULL DEFAULT -1,   -- -1 = 얼굴 찾기를 하지 않음
     face_area  REAL NOT NULL DEFAULT 0,
+    subject    INTEGER NOT NULL DEFAULT -1,   -- 우리 아이가 나왔는지 (-1 = 모름)
     score      REAL NOT NULL DEFAULT 0,
     grade      TEXT NOT NULL DEFAULT '',
     group_no   INTEGER NOT NULL DEFAULT 0,
@@ -95,6 +96,34 @@ CREATE TABLE IF NOT EXISTS photo_grade (
 );
 
 CREATE INDEX IF NOT EXISTS photo_grade_by_grade ON photo_grade (grade);
+
+-- 사진에서 찾은 얼굴. person 은 '같은 사람끼리 묶은 번호'(-1 = 아직 안 묶음).
+CREATE TABLE IF NOT EXISTS face (
+    entry_uid  TEXT NOT NULL,
+    idx        INTEGER NOT NULL,
+    face_no    INTEGER NOT NULL,
+    x          INTEGER NOT NULL DEFAULT 0,
+    y          INTEGER NOT NULL DEFAULT 0,
+    w          INTEGER NOT NULL DEFAULT 0,
+    h          INTEGER NOT NULL DEFAULT 0,
+    score      REAL NOT NULL DEFAULT 0,
+    embedding  BLOB,
+    person     INTEGER NOT NULL DEFAULT -1,
+    found_at   TEXT NOT NULL,
+    PRIMARY KEY (entry_uid, idx, face_no)
+);
+
+CREATE INDEX IF NOT EXISTS face_by_person ON face (person);
+
+-- 얼굴을 찾아 본 사진. 한 명도 없었던 사진도 여기에는 남는다.
+-- (남기지 않으면 '얼굴 없는 사진'을 볼 때마다 다시 열게 된다)
+CREATE TABLE IF NOT EXISTS face_scan (
+    entry_uid  TEXT NOT NULL,
+    idx        INTEGER NOT NULL,
+    faces      INTEGER NOT NULL DEFAULT 0,
+    scanned_at TEXT NOT NULL,
+    PRIMARY KEY (entry_uid, idx)
+);
 
 CREATE TABLE IF NOT EXISTS sync_state (
     child_id     TEXT NOT NULL,
@@ -292,7 +321,7 @@ class Storage:
         return self.conn.execute(
             """
             SELECT m.*, g.grade AS grade, g.pick AS pick, g.score AS score,
-                   g.group_no AS group_no
+                   g.group_no AS group_no, g.subject AS subject
             FROM media m
             LEFT JOIN photo_grade g ON g.entry_uid = m.entry_uid AND g.idx = m.idx
             WHERE m.entry_uid = ?
@@ -335,6 +364,7 @@ class Storage:
         faces: int,
         face_area: float,
         score: float,
+        subject: int = -1,
         grade: str,
         group_no: int,
         pick: bool,
@@ -342,9 +372,9 @@ class Storage:
         self.conn.execute(
             """
             INSERT INTO photo_grade (entry_uid, idx, sha256, phash, sharpness, brightness,
-                                     contrast, faces, face_area, score, grade, group_no,
-                                     pick, graded_at)
-            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                                     contrast, faces, face_area, subject, score, grade,
+                                     group_no, pick, graded_at)
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
             ON CONFLICT(entry_uid, idx) DO UPDATE SET
                 sha256 = excluded.sha256,
                 phash = excluded.phash,
@@ -353,6 +383,7 @@ class Storage:
                 contrast = excluded.contrast,
                 faces = excluded.faces,
                 face_area = excluded.face_area,
+                subject = excluded.subject,
                 score = excluded.score,
                 grade = excluded.grade,
                 group_no = excluded.group_no,
@@ -369,6 +400,7 @@ class Storage:
                 contrast,
                 faces,
                 face_area,
+                subject,
                 score,
                 grade,
                 group_no,
@@ -376,6 +408,81 @@ class Storage:
                 _now(),
             ),
         )
+
+    # ------------------------------------------------------------------
+    # 얼굴
+    # ------------------------------------------------------------------
+
+    def replace_faces(self, entry_uid: str, idx: int, faces: list[dict[str, Any]]) -> None:
+        """한 사진의 얼굴 기록을 통째로 갈아 끼운다."""
+        self.conn.execute(
+            "DELETE FROM face WHERE entry_uid = ? AND idx = ?", (entry_uid, idx)
+        )
+        for face_no, face in enumerate(faces):
+            self.conn.execute(
+                """
+                INSERT INTO face (entry_uid, idx, face_no, x, y, w, h, score,
+                                  embedding, person, found_at)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, -1, ?)
+                """,
+                (
+                    entry_uid,
+                    idx,
+                    face_no,
+                    face["x"],
+                    face["y"],
+                    face["w"],
+                    face["h"],
+                    face["score"],
+                    face["embedding"],
+                    _now(),
+                ),
+            )
+
+    def mark_face_scan(self, entry_uid: str, idx: int, faces: int) -> None:
+        self.conn.execute(
+            "INSERT OR REPLACE INTO face_scan (entry_uid, idx, faces, scanned_at) "
+            "VALUES (?, ?, ?, ?)",
+            (entry_uid, idx, faces, _now()),
+        )
+
+    def scanned_photos(self) -> set[tuple[str, int]]:
+        """이미 얼굴을 찾아 본 사진들 (한 명도 없었던 사진 포함)."""
+        return {
+            (row["entry_uid"], row["idx"])
+            for row in self.conn.execute("SELECT entry_uid, idx FROM face_scan")
+        }
+
+    def all_faces(self) -> list[sqlite3.Row]:
+        return self.conn.execute(
+            """
+            SELECT f.*, e.date AS date
+            FROM face f JOIN entries e ON e.uid = f.entry_uid
+            ORDER BY e.date, f.entry_uid, f.idx, f.face_no
+            """
+        ).fetchall()
+
+    def set_face_person(self, entry_uid: str, idx: int, face_no: int, person: int) -> None:
+        self.conn.execute(
+            "UPDATE face SET person = ? WHERE entry_uid = ? AND idx = ? AND face_no = ?",
+            (person, entry_uid, idx, face_no),
+        )
+
+    def faces_of(self, entry_uid: str, idx: int) -> list[sqlite3.Row]:
+        return self.conn.execute(
+            "SELECT * FROM face WHERE entry_uid = ? AND idx = ? ORDER BY face_no",
+            (entry_uid, idx),
+        ).fetchall()
+
+    def set_meta(self, key: str, value: str) -> None:
+        self.conn.execute(
+            "INSERT OR REPLACE INTO meta (key, value) VALUES (?, ?)", (key, value)
+        )
+        self.conn.commit()
+
+    def get_meta(self, key: str, default: str = "") -> str:
+        row = self.conn.execute("SELECT value FROM meta WHERE key = ?", (key,)).fetchone()
+        return row["value"] if row else default
 
     def grade_counts(self) -> dict[str, int]:
         rows = self.conn.execute(

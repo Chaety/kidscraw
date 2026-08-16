@@ -173,4 +173,197 @@ def test_faces_flag_is_reported(populated_store: Storage, monkeypatch):
 
     messages: list[str] = []
     grade_library(populated_store, report=messages.append)
-    assert any("opencv" in message for message in messages)
+    assert any("--people" in message for message in messages)
+
+
+# ----------------------------------------------------------------------
+# 우리 아이 얼굴로 고르기
+# ----------------------------------------------------------------------
+
+
+class FakeEngine:
+    """진짜 모델 없이 얼굴 인식 흐름만 시험한다.
+
+    파일 이름에 'mine' 이 들어가면 우리 아이, 'pal' 이면 친구 얼굴을 준다.
+    """
+
+    def __init__(self):
+        self.seen: list[str] = []
+
+    def faces(self, path):
+        from kidscraw.faces import FaceRecord
+
+        name = Path(path).name
+        self.seen.append(name)
+        out = []
+        if "mine" in name:
+            out.append(FaceRecord(box=(50, 40, 120, 120), score=0.99, embedding=[1.0, 0.0, 0.0]))
+        if "pal" in name:
+            out.append(FaceRecord(box=(300, 60, 60, 60), score=0.95, embedding=[0.0, 1.0, 0.0]))
+        return out
+
+
+def _add_named_photo(store: Storage, uid: str, idx: int, name: str, *, seed: int, blur=0.0):
+    rel = f"777/2025-03/{name}_{idx:02d}.jpg"
+    _paint(store.media_dir / rel, seed=seed, blur=blur)
+    store.conn.execute(
+        "INSERT OR REPLACE INTO media (entry_uid, idx, media_type, source_url, path, "
+        "sha256, status, width, height, updated_at) VALUES (?, ?, 'image', ?, ?, ?, "
+        "'done', 600, 400, 'now')",
+        (uid, idx, f"https://img/{name}{idx}", rel, f"sha-{name}-{idx}"),
+    )
+    store.conn.commit()
+
+
+def _spread_dates(store: Storage) -> None:
+    """알림장마다 날짜가 달라야 '여러 날 나오는 사람'을 가릴 수 있다."""
+    for number, row in enumerate(store.conn.execute("SELECT uid FROM entries").fetchall()):
+        store.conn.execute(
+            "UPDATE entries SET date = ? WHERE uid = ?",
+            (f"2025-03-{number + 1:02d}", row["uid"]),
+        )
+    store.conn.commit()
+
+
+def test_the_face_that_recurs_is_taken_as_our_child(populated_store: Storage):
+    from kidscraw.grading import find_people
+
+    _spread_dates(populated_store)
+    populated_store.conn.execute("DELETE FROM media")
+    uids = [row["uid"] for row in populated_store.conn.execute("SELECT uid FROM entries")]
+
+    # 우리 아이는 여러 날에 걸쳐, 친구는 하루에 여러 번
+    for number, uid in enumerate(uids[:3]):
+        _add_named_photo(populated_store, uid, 0, "mine", seed=number)
+    for idx in range(4):
+        _add_named_photo(populated_store, uids[3], idx, "pal", seed=idx + 10)
+
+    engine = FakeEngine()
+    result = find_people(populated_store, engine=engine, report=lambda _: None)
+
+    assert result.faces == 7
+    assert result.people == 2
+    assert result.subject_days == 3
+
+    subject_rows = populated_store.conn.execute(
+        "SELECT entry_uid FROM face WHERE person = ?", (result.subject,)
+    ).fetchall()
+    assert len(subject_rows) == 3, "매일 나오는 얼굴이 우리 아이여야 합니다"
+
+
+def test_photos_without_our_child_score_lower(populated_store: Storage):
+    from kidscraw.grading import find_people, grade_library
+
+    _spread_dates(populated_store)
+    populated_store.conn.execute("DELETE FROM media")
+    uids = [row["uid"] for row in populated_store.conn.execute("SELECT uid FROM entries")]
+    for number, uid in enumerate(uids[:3]):
+        _add_named_photo(populated_store, uid, 0, "mine", seed=number)
+    _add_named_photo(populated_store, uids[0], 1, "pal", seed=30)
+
+    find_people(populated_store, engine=FakeEngine(), report=lambda _: None)
+    grade_library(populated_store, force=True, report=lambda _: None)
+
+    rows = {
+        (row["entry_uid"], row["idx"]): row
+        for row in populated_store.conn.execute("SELECT * FROM photo_grade")
+    }
+    mine = rows[(uids[0], 0)]
+    friend = rows[(uids[0], 1)]
+
+    assert mine["subject"] == 1
+    assert friend["subject"] == 0
+    assert mine["score"] > friend["score"], "우리 아이가 나온 사진이 앞서야 합니다"
+
+
+def test_only_child_leaves_friends_out_of_the_book(populated_store: Storage, tmp_path: Path):
+    from kidscraw.book import build_book
+    from kidscraw.grading import find_people, grade_library
+
+    _spread_dates(populated_store)
+    populated_store.conn.execute("DELETE FROM media")
+    uids = [row["uid"] for row in populated_store.conn.execute("SELECT uid FROM entries")]
+    for number, uid in enumerate(uids[:3]):
+        _add_named_photo(populated_store, uid, 0, "mine", seed=number)
+    _add_named_photo(populated_store, uids[0], 1, "pal", seed=31)
+
+    find_people(populated_store, engine=FakeEngine(), report=lambda _: None)
+    grade_library(populated_store, force=True, report=lambda _: None)
+
+    everything = build_book(populated_store, tmp_path / "all")
+    only_child = build_book(populated_store, tmp_path / "mine", subject_only=True)
+
+    assert only_child.photos == everything.photos - 1
+    assert only_child.left_out == 1
+
+
+def test_choosing_a_different_person(populated_store: Storage):
+    from kidscraw.grading import find_people, subject_person
+
+    _spread_dates(populated_store)
+    populated_store.conn.execute("DELETE FROM media")
+    uids = [row["uid"] for row in populated_store.conn.execute("SELECT uid FROM entries")]
+    for number, uid in enumerate(uids[:2]):
+        _add_named_photo(populated_store, uid, 0, "mine", seed=number)
+    _add_named_photo(populated_store, uids[2], 0, "pal", seed=40)
+
+    automatic = find_people(populated_store, engine=FakeEngine(), report=lambda _: None)
+    other = 1 - automatic.subject
+
+    chosen = find_people(
+        populated_store, engine=FakeEngine(), who=other, report=lambda _: None
+    )
+    assert chosen.subject == other
+    assert subject_person(populated_store) == other
+
+
+def test_faces_are_not_looked_for_twice(populated_store: Storage):
+    from kidscraw.grading import find_people
+
+    _add_named_photo(populated_store, "reports:1000", 0, "mine", seed=1)
+    engine = FakeEngine()
+    find_people(populated_store, engine=engine, report=lambda _: None)
+    first = len(engine.seen)
+
+    find_people(populated_store, engine=engine, report=lambda _: None)
+    assert len(engine.seen) == first, "이미 본 사진을 다시 열었습니다"
+
+    find_people(populated_store, engine=engine, force=True, report=lambda _: None)
+    assert len(engine.seen) > first
+
+
+def test_report_shows_who_is_who(populated_store: Storage, tmp_path: Path):
+    from kidscraw.grading import find_people, grade_library, write_report
+
+    _spread_dates(populated_store)
+    _add_named_photo(populated_store, "reports:1000", 0, "mine", seed=2)
+    find_people(populated_store, engine=FakeEngine(), report=lambda _: None)
+    grade_library(populated_store, force=True, report=lambda _: None)
+
+    out = tmp_path / "grades.html"
+    write_report(populated_store, out)
+    text = out.read_text(encoding="utf-8")
+
+    assert "사람별 얼굴" in text
+    assert "우리 아이" in text
+    assert "--who" in text
+    # 사람 칸에는 사진 전체가 아니라 **얼굴만 오려서** 보여 준다
+    assert "data:image/jpeg;base64," in text
+
+
+def test_face_thumbnail_survives_a_bad_box(populated_store: Storage):
+    from kidscraw.grading import _face_thumb
+
+    _add_named_photo(populated_store, "reports:1000", 0, "mine", seed=2)
+    path = populated_store.conn.execute(
+        "SELECT path FROM media WHERE entry_uid='reports:1000' AND idx=0"
+    ).fetchone()["path"]
+
+    tiny = {"path": path, "x": 0, "y": 0, "w": 2, "h": 2}
+    assert _face_thumb(populated_store, tiny) == ""
+
+    missing = {"path": "없는파일.jpg", "x": 0, "y": 0, "w": 100, "h": 100}
+    assert _face_thumb(populated_store, missing) == ""
+
+    good = {"path": path, "x": 40, "y": 30, "w": 150, "h": 150}
+    assert _face_thumb(populated_store, good).startswith("data:image/jpeg;base64,")

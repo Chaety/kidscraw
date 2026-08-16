@@ -38,7 +38,7 @@ Python 3.11 이상이 필요합니다. ([python.org](https://www.python.org/down
   5  책 만들기 + 열기
   6  PDF 만들기
   A  기간별로 나눠 만들기  (연도·학기·월 단위로 여러 권, HTML/PDF)
-  B  사진 고르기          (비슷한 사진 묶어 A급·B급 나누기)
+  B  사진 고르기          (잘 나온 사진 A급·B급으로 나누기)
 ```
 
 번호만 고르면 됩니다. **9번(업데이트)** 은 최신 코드를 받아 덮어씁니다.
@@ -141,7 +141,7 @@ kidscraw doctor --out 진단.txt     # 파일로 저장해서 공유
 | `kidscraw sync --full` | 첫 글까지 전부 수집 |
 | `kidscraw book` | 책 뷰어(HTML) 생성 |
 | `kidscraw pdf` | 인쇄용 PDF 생성 (`--split year/semester/month` 로 나눠 뽑기) |
-| `kidscraw grade` | 사진 등급 매기기 (비슷한 사진 묶고 잘 나온 것 고르기) |
+| `kidscraw grade` | 사진 등급 매기기 (`--people` 로 우리 아이 얼굴까지 보기) |
 | `kidscraw serve` | 책을 로컬 웹서버로 열기 (`http://127.0.0.1:8765`) |
 | `kidscraw stats` | 지금까지 모은 현황 |
 | `kidscraw probe` | 서버 원본 JSON 확인 (문제 진단용) |
@@ -244,9 +244,29 @@ kidscraw pdf  --grade a   # PDF 도 같은 방식
    연달아 찍은 사진 중 한 장만 남기고 싶을 때 쓰는 기준입니다.
 2. **점수** — 선명도(흔들림)를 가장 크게 보고, 밝기·대비·해상도를 함께 봅니다.
    초점이 나간 사진은 아무리 밝아도 점수가 높을 수 없도록 선명도를 **곱셈**으로 씁니다.
-3. **얼굴** — `pip install opencv-python-headless` 가 되어 있으면 얼굴을 찾아
-   **얼굴 자리가 또렷한지**를 봅니다. 배경만 선명하고 아이가 흐린 사진은 내려갑니다.
-   얼굴이 크게 나온 사진에는 가산점이 붙고, 아무도 안 찍힌 사진은 뒤로 밀립니다.
+3. **얼굴** — `--people` 을 붙이면 얼굴을 찾아 **얼굴 자리가 또렷한지**를 봅니다.
+   배경만 선명하고 아이가 흐린 사진은 내려갑니다. 얼굴이 크게 나온 사진에는
+   가산점이 붙고, 아무도 안 찍힌 사진은 뒤로 밀립니다.
+
+### 우리 아이 얼굴로 고르기
+
+```bash
+kidscraw grade --people          # 얼굴을 알아보고, 우리 아이가 잘 나온 사진을 위로
+kidscraw book --grade a --only-child   # 우리 아이가 나온 A급 사진만
+```
+
+**아이 사진을 미리 골라 줄 필요가 없습니다.** 알림장에는 우리 아이가 거의 매번 나오고
+다른 친구들은 가끔 나옵니다. 그래서 모든 사진에서 얼굴을 찾아 비슷한 얼굴끼리 묶은 뒤,
+**가장 여러 날에 걸쳐 나오는 사람**을 우리 아이로 봅니다. (얼굴 개수가 아니라 '나온 날 수'로
+세는 이유는, 단체 사진에 여러 번 찍힌 친구가 이기지 않게 하기 위해서입니다.)
+
+- 처음 한 번 얼굴 인식 모델 두 개(약 40MB)를 내려받아 `data/models/` 에 둡니다.
+  받는 곳은 OpenCV 공식 모델 저장소(opencv_zoo)이고, **사진은 PC 밖으로 나가지 않습니다.**
+- `opencv-python-headless` 가 필요합니다: `pip install "kidscraw[faces]"` 또는
+  `pip install opencv-python-headless`
+- 자동으로 정한 아이가 틀렸으면 `data/사진등급.html` 의 **사람별 얼굴**에서 번호를 확인해
+  `kidscraw grade --people --who 3` 처럼 바꿉니다.
+- 다시 매기기: `kidscraw grade --people --force`
 
 | 등급 | 뜻 |
 |---|---|

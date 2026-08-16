@@ -51,3 +51,5 @@ videos = true
 photo_grade = ""
 # 비슷한 사진 묶음마다 가장 잘 나온 한 장만 싣기
 best_only = false
+# 우리 아이가 나온 사진만 싣기 (먼저 `kidscraw grade --people` 로 얼굴 알아보기)
+only_child = false
