@@ -15,6 +15,7 @@ from typing import Any, Callable
 from kidscraw.book import KIND_LABEL, assign_to_slots, date_label, split_note
 from kidscraw.layouts import COLUMNS, ROWS, Template, distribute, plan_entry
 from kidscraw.models import clean_text, report_details
+from kidscraw.photos import keep as keep_photo
 from kidscraw.storage import Storage
 
 Reporter = Callable[[str], None]
@@ -186,6 +187,8 @@ def build_pdf(
     title: str = "",
     font_path: str | None = None,
     page_size: str = "A4",
+    grades: str = "",
+    best_only: bool = False,
     report: Reporter = print,
 ) -> PdfResult:
     try:
@@ -310,7 +313,11 @@ def build_pdf(
                 "h": item["height"],
             }
             for item in store.get_media(row["uid"])
-            if item["media_type"] == "image" and item["status"] == "done" and item["path"]
+            if item["media_type"] == "image"
+            and item["status"] == "done"
+            and item["path"]
+            # 등급을 매겨 뒀다면 고른 것만 (매기지 않은 사진은 그대로 싣는다)
+            and keep_photo(item, grades=grades, best_only=best_only)
         ]
         images = [im for im in images if im["path"].is_file()]
         text = clean_text(row["content"] or "")

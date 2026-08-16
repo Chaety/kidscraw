@@ -36,6 +36,8 @@ class Config:
     child_name: str = ""
     center_name: str = ""
     book_videos: bool = True
+    photo_grade: str = ""      # "" / "all" / "a" / "ab"
+    best_only: bool = False    # 비슷한 사진 묶음마다 한 장만
 
     source_path: Path | None = None
 
@@ -137,6 +139,8 @@ def load_config(
         cfg.child_name = book.get("child_name", "") or ""
         cfg.center_name = book.get("center_name", "") or ""
         cfg.book_videos = bool(book.get("videos", True))
+        cfg.photo_grade = str(book.get("photo_grade", "") or "").strip().lower()
+        cfg.best_only = bool(book.get("best_only", False))
     else:
         cfg.data_dir = Path.cwd() / "data"
 

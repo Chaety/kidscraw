@@ -38,6 +38,7 @@ Python 3.11 이상이 필요합니다. ([python.org](https://www.python.org/down
   5  책 만들기 + 열기
   6  PDF 만들기
   A  기간별로 나눠 만들기  (연도·학기·월 단위로 여러 권, HTML/PDF)
+  B  사진 고르기          (비슷한 사진 묶어 A급·B급 나누기)
 ```
 
 번호만 고르면 됩니다. **9번(업데이트)** 은 최신 코드를 받아 덮어씁니다.
@@ -140,6 +141,7 @@ kidscraw doctor --out 진단.txt     # 파일로 저장해서 공유
 | `kidscraw sync --full` | 첫 글까지 전부 수집 |
 | `kidscraw book` | 책 뷰어(HTML) 생성 |
 | `kidscraw pdf` | 인쇄용 PDF 생성 (`--split year/semester/month` 로 나눠 뽑기) |
+| `kidscraw grade` | 사진 등급 매기기 (비슷한 사진 묶고 잘 나온 것 고르기) |
 | `kidscraw serve` | 책을 로컬 웹서버로 열기 (`http://127.0.0.1:8765`) |
 | `kidscraw stats` | 지금까지 모은 현황 |
 | `kidscraw probe` | 서버 원본 JSON 확인 (문제 진단용) |
@@ -221,6 +223,40 @@ kidscraw book --split semester     # 책 뷰어도 같은 방식으로
 sudo apt install fonts-nanum          # 우분투/데비안
 kidscraw pdf --font ~/Downloads/NanumGothic.ttf   # 폰트를 직접 지정
 ```
+
+---
+
+## 사진 고르기 (A급 · B급)
+
+사진이 수백·수천 장이면 다 싣기도, 고르기도 어렵습니다. `kidscraw grade` 가 대신 골라 줍니다.
+
+```bash
+kidscraw grade            # 등급 매기기 + 확인용 표(사진등급.html) 만들기
+kidscraw book --grade a   # A급만 실어서 책 만들기
+kidscraw book --grade ab  # A급 + B급
+kidscraw book --best      # 비슷한 사진 묶음마다 가장 잘 나온 한 장만
+kidscraw pdf  --grade a   # PDF 도 같은 방식
+```
+
+무엇을 보고 고르나요?
+
+1. **비슷한 사진 묶기** — 사진의 생김새를 64비트로 요약(dHash)해 같은 장면끼리 묶습니다.
+   연달아 찍은 사진 중 한 장만 남기고 싶을 때 쓰는 기준입니다.
+2. **점수** — 선명도(흔들림)를 가장 크게 보고, 밝기·대비·해상도를 함께 봅니다.
+   초점이 나간 사진은 아무리 밝아도 점수가 높을 수 없도록 선명도를 **곱셈**으로 씁니다.
+3. **얼굴** — `pip install opencv-python-headless` 가 되어 있으면 얼굴을 찾아
+   **얼굴 자리가 또렷한지**를 봅니다. 배경만 선명하고 아이가 흐린 사진은 내려갑니다.
+   얼굴이 크게 나온 사진에는 가산점이 붙고, 아무도 안 찍힌 사진은 뒤로 밀립니다.
+
+| 등급 | 뜻 |
+|---|---|
+| A급 | 묶음의 대표이면서 점수도 높은 사진 |
+| B급 | 쓸 만하지만 대표는 아닌 사진 |
+| C급 | 흔들렸거나 너무 어둡거나 얼굴이 안 보이는 사진 |
+
+**원본은 건드리지 않습니다.** 등급은 DB에만 적히고, 책을 만들 때 골라 싣는 데만 씁니다.
+마음에 안 들면 `kidscraw grade --force` 로 다시 매기거나, 그냥 등급 없이 전부 실으면 됩니다.
+자동으로 매긴 결과는 `data/사진등급.html` 에서 묶음별로 눈으로 확인할 수 있습니다.
 
 ---
 

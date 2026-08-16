@@ -41,6 +41,7 @@ def build_items() -> list[Item]:
         Item("5", "책 만들기 + 열기", "전체를 한 권으로", argv=["book", "--open"]),
         Item("6", "PDF 만들기", "", argv=["pdf", "--out", "우리아이_알림장.pdf"]),
         Item("A", "기간별로 나눠 만들기", "연도·학기·월 단위로 여러 권", action=_split_books),
+        Item("B", "사진 고르기", "비슷한 사진 묶어 A급·B급 나누기", action=_grade_photos),
         Item("7", "지금까지 모은 현황", "", argv=["stats"]),
         Item("8", "설정 파일 열기", "아이디 등을 고칠 때", action=_open_config),
         Item("9", "최신 버전으로 업데이트", "고쳐진 게 있을 때", action=_update),
@@ -462,6 +463,32 @@ def _split_books(cfg: Config) -> int:
         print("  PDF 를 만드는 중입니다. 사진이 많으면 몇 분 걸립니다...")
         code |= _run(["pdf", "--split", split])
     return code
+
+
+def _grade_photos(cfg: Config) -> int:
+    """비슷한 사진을 묶어 등급을 매기고, 원하면 A급만으로 책을 만든다."""
+    print("  사진을 하나씩 열어 선명도·밝기를 재고, 비슷한 것끼리 묶습니다.")
+    print("  사진이 많으면 몇 분 걸립니다. (원본은 건드리지 않습니다)")
+    print()
+    if _run(["grade", "--open"]) != 0:
+        return 1
+
+    print()
+    print("  이 등급으로 책을 만들까요?")
+    print("    1  아니요 (표만 보고 나중에)")
+    print("    2  A급만으로 책 만들기")
+    print("    3  A급 + B급으로 책 만들기")
+    print("    4  비슷한 사진 묶음마다 한 장만")
+    print()
+    choice = input("  번호: ").strip() or "1"
+    argv = {
+        "2": ["book", "--grade", "a", "--open"],
+        "3": ["book", "--grade", "ab", "--open"],
+        "4": ["book", "--best", "--open"],
+    }.get(choice)
+    if argv is None:
+        return 0
+    return _run(argv)
 
 
 def _open_config(cfg: Config) -> int:

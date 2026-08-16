@@ -210,11 +210,15 @@ def cmd_book(args: argparse.Namespace, cfg: Config) -> int:
             child_name=cfg.child_name,
             center_name=cfg.center_name,
             videos=cfg.book_videos,
+            grades=getattr(args, "grade", "") or cfg.photo_grade,
+            best_only=getattr(args, "best", False) or cfg.best_only,
         )
 
     print(f"책을 만들었습니다: {result.output}")
     videos = f" · 동영상 {result.videos}개" if result.videos else ""
     print(f"  글 {result.entries}편 · 사진 {result.photos}장{videos} · 총 {result.pages}쪽")
+    if result.left_out:
+        print(f"  등급에 따라 뺀 사진 {result.left_out}장")
     if result.missing_media:
         print(f"  아직 못 받은 사진 {result.missing_media}장 → `kidscraw sync` 로 마저 받으세요")
     if args.open:
@@ -250,6 +254,8 @@ def _build_split_books(args, cfg: Config, build_book, list_periods, period_bound
                 child_name=cfg.child_name,
                 center_name=cfg.center_name,
                 videos=cfg.book_videos,
+                grades=getattr(args, "grade", "") or cfg.photo_grade,
+                best_only=getattr(args, "best", False) or cfg.best_only,
             )
             made.append((period, result))
             print(f"  · {period['label']:<14} 글 {result.entries}편 · {result.pages}쪽  → {out_dir}")
@@ -320,6 +326,8 @@ def cmd_pdf(args: argparse.Namespace, cfg: Config) -> int:
                 title=args.title or cfg.book_title,
                 font_path=args.font,
                 page_size=args.page_size,
+                grades=getattr(args, "grade", "") or cfg.photo_grade,
+                best_only=getattr(args, "best", False) or cfg.best_only,
             )
         except PdfError as exc:
             print(f"오류: {exc}", file=sys.stderr)
@@ -368,6 +376,8 @@ def _build_split_pdfs(args, cfg: Config) -> int:
                     title=args.title or period["label"],
                     font_path=args.font,
                     page_size=args.page_size,
+                    grades=getattr(args, "grade", "") or cfg.photo_grade,
+                    best_only=getattr(args, "best", False) or cfg.best_only,
                 )
             except PdfError as exc:
                 failed += 1
@@ -386,6 +396,47 @@ def _safe_name(label: str) -> str:
     """파일 이름에 못 쓰는 글자를 뺀다."""
     out = "".join("_" if ch in '\\/:*?"<>|' else ch for ch in label)
     return out.strip().replace(" ", "_") or "book"
+
+
+def cmd_grade(args: argparse.Namespace, cfg: Config) -> int:
+    """사진에 등급을 매긴다 (비슷한 사진 묶고, 잘 나온 것 고르기)."""
+    from kidscraw.grading import grade_library, write_report
+
+    with open_store(cfg) as store:
+        result = grade_library(
+            store,
+            child_id=args.child,
+            force=args.force,
+            threshold=args.similarity,
+        )
+
+        if not result.photos and not result.skipped:
+            print("등급을 매길 사진이 없습니다. 먼저 `kidscraw sync` 로 사진을 받으세요.")
+            return 1
+
+        counts = result.counts
+        print()
+        print(f"사진 {result.photos}장에 등급을 매겼습니다.")
+        if result.skipped:
+            print(f"  이미 매겨 둔 {result.skipped}장은 건너뛰었습니다 (--force 로 다시)")
+        print(
+            f"  A급 {counts.get('A', 0)}장 · B급 {counts.get('B', 0)}장 · "
+            f"C급 {counts.get('C', 0)}장"
+        )
+        print(f"  비슷한 사진 묶음 {result.groups}개 · 대표가 아닌 사진 {result.duplicates}장")
+        if result.unreadable:
+            print(f"  열지 못한 사진 {result.unreadable}장")
+
+        out_path = Path(args.out) if args.out else cfg.data_dir / "사진등급.html"
+        shown = write_report(store, out_path)
+
+    print()
+    print(f"확인용 표: {out_path}  (묶음 {shown}개)")
+    print("책에 A급만 싣기:  kidscraw book --grade a")
+    print("묶음마다 한 장만:  kidscraw book --best")
+    if args.open:
+        webbrowser.open(out_path.resolve().as_uri())
+    return 0
 
 
 def cmd_serve(args: argparse.Namespace, cfg: Config) -> int:
@@ -595,6 +646,14 @@ def build_parser() -> argparse.ArgumentParser:
         choices=["year", "semester", "month"],
         help="기간별로 나눠 여러 권으로 (연도/학기/월)",
     )
+    p.add_argument(
+        "--grade",
+        choices=["all", "a", "ab"],
+        help="어떤 등급의 사진을 실을지 (기본: 전부). 먼저 `kidscraw grade` 를 실행하세요",
+    )
+    p.add_argument(
+        "--best", action="store_true", help="비슷한 사진 묶음마다 가장 잘 나온 한 장만"
+    )
     p.add_argument("--open", action="store_true", help="만든 뒤 브라우저로 열기")
     p.set_defaults(func=cmd_book)
 
@@ -613,7 +672,30 @@ def build_parser() -> argparse.ArgumentParser:
         choices=["year", "semester", "month"],
         help="기간별로 나눠 여러 권으로 (연도/학기/월)",
     )
+    p.add_argument(
+        "--grade",
+        choices=["all", "a", "ab"],
+        help="어떤 등급의 사진을 실을지 (기본: 전부). 먼저 `kidscraw grade` 를 실행하세요",
+    )
+    p.add_argument(
+        "--best", action="store_true", help="비슷한 사진 묶음마다 가장 잘 나온 한 장만"
+    )
     p.set_defaults(func=cmd_pdf)
+
+    p = sub.add_parser(
+        "grade", help="사진 등급 매기기 (비슷한 사진 묶고 잘 나온 것 고르기)"
+    )
+    p.add_argument("--child", help="특정 아이 ID만")
+    p.add_argument("--force", action="store_true", help="이미 매긴 것도 다시 매기기")
+    p.add_argument(
+        "--similarity",
+        type=int,
+        default=12,
+        help="얼마나 닮아야 같은 장면으로 볼지 0~64 (작을수록 엄격, 기본 12)",
+    )
+    p.add_argument("--out", help="확인용 표를 저장할 파일 (기본: <데이터폴더>/사진등급.html)")
+    p.add_argument("--open", action="store_true", help="만든 뒤 브라우저로 열기")
+    p.set_defaults(func=cmd_grade)
 
     p = sub.add_parser("serve", help="책을 로컬 웹서버로 열기")
     p.add_argument("--port", type=int, default=8765)

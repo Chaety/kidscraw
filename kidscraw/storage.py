@@ -20,7 +20,7 @@ from typing import Any
 
 from kidscraw.models import Attachment, Child, Entry
 
-SCHEMA_VERSION = 1
+SCHEMA_VERSION = 2
 
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS meta (
@@ -74,6 +74,27 @@ CREATE TABLE IF NOT EXISTS media (
 
 CREATE INDEX IF NOT EXISTS media_by_hash   ON media (sha256);
 CREATE INDEX IF NOT EXISTS media_by_status ON media (status);
+
+-- 사진 등급. 원본은 건드리지 않고 '어느 것이 잘 나왔는지'만 적어 둔다.
+CREATE TABLE IF NOT EXISTS photo_grade (
+    entry_uid  TEXT NOT NULL,
+    idx        INTEGER NOT NULL,
+    sha256     TEXT,                     -- 사진이 바뀌면 다시 매기기 위해
+    phash      TEXT NOT NULL DEFAULT '',
+    sharpness  REAL,
+    brightness REAL,
+    contrast   REAL,
+    faces      INTEGER NOT NULL DEFAULT -1,   -- -1 = 얼굴 찾기를 하지 않음
+    face_area  REAL NOT NULL DEFAULT 0,
+    score      REAL NOT NULL DEFAULT 0,
+    grade      TEXT NOT NULL DEFAULT '',
+    group_no   INTEGER NOT NULL DEFAULT 0,
+    pick       INTEGER NOT NULL DEFAULT 0,
+    graded_at  TEXT NOT NULL,
+    PRIMARY KEY (entry_uid, idx)
+);
+
+CREATE INDEX IF NOT EXISTS photo_grade_by_grade ON photo_grade (grade);
 
 CREATE TABLE IF NOT EXISTS sync_state (
     child_id     TEXT NOT NULL,
@@ -267,9 +288,100 @@ class Storage:
         yield from self.conn.execute(sql, params)
 
     def get_media(self, entry_uid: str) -> list[sqlite3.Row]:
+        """이 항목의 사진·동영상. 매겨 둔 등급(grade/pick/score)도 함께 준다."""
         return self.conn.execute(
-            "SELECT * FROM media WHERE entry_uid = ? ORDER BY idx", (entry_uid,)
+            """
+            SELECT m.*, g.grade AS grade, g.pick AS pick, g.score AS score,
+                   g.group_no AS group_no
+            FROM media m
+            LEFT JOIN photo_grade g ON g.entry_uid = m.entry_uid AND g.idx = m.idx
+            WHERE m.entry_uid = ?
+            ORDER BY m.idx
+            """,
+            (entry_uid,),
         ).fetchall()
+
+    # ------------------------------------------------------------------
+    # 사진 등급
+    # ------------------------------------------------------------------
+
+    def gradable_media(self, child_id: str | None = None) -> list[sqlite3.Row]:
+        """등급을 매길 수 있는(받아 둔) 사진 목록."""
+        sql = """
+            SELECT m.entry_uid, m.idx, m.path, m.sha256, e.date, e.child_id,
+                   g.sha256 AS graded_sha
+            FROM media m
+            JOIN entries e ON e.uid = m.entry_uid
+            LEFT JOIN photo_grade g ON g.entry_uid = m.entry_uid AND g.idx = m.idx
+            WHERE m.media_type = 'image' AND m.status = 'done' AND m.path IS NOT NULL
+        """
+        params: list[Any] = []
+        if child_id:
+            sql += " AND e.child_id = ?"
+            params.append(child_id)
+        sql += " ORDER BY e.date, m.entry_uid, m.idx"
+        return self.conn.execute(sql, params).fetchall()
+
+    def set_photo_grade(
+        self,
+        entry_uid: str,
+        idx: int,
+        *,
+        sha256: str | None,
+        phash: int,
+        sharpness: float,
+        brightness: float,
+        contrast: float,
+        faces: int,
+        face_area: float,
+        score: float,
+        grade: str,
+        group_no: int,
+        pick: bool,
+    ) -> None:
+        self.conn.execute(
+            """
+            INSERT INTO photo_grade (entry_uid, idx, sha256, phash, sharpness, brightness,
+                                     contrast, faces, face_area, score, grade, group_no,
+                                     pick, graded_at)
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+            ON CONFLICT(entry_uid, idx) DO UPDATE SET
+                sha256 = excluded.sha256,
+                phash = excluded.phash,
+                sharpness = excluded.sharpness,
+                brightness = excluded.brightness,
+                contrast = excluded.contrast,
+                faces = excluded.faces,
+                face_area = excluded.face_area,
+                score = excluded.score,
+                grade = excluded.grade,
+                group_no = excluded.group_no,
+                pick = excluded.pick,
+                graded_at = excluded.graded_at
+            """,
+            (
+                entry_uid,
+                idx,
+                sha256,
+                f"{phash:016x}",
+                sharpness,
+                brightness,
+                contrast,
+                faces,
+                face_area,
+                score,
+                grade,
+                group_no,
+                int(pick),
+                _now(),
+            ),
+        )
+
+    def grade_counts(self) -> dict[str, int]:
+        rows = self.conn.execute(
+            "SELECT grade, COUNT(*) AS n FROM photo_grade GROUP BY grade"
+        ).fetchall()
+        return {row["grade"]: row["n"] for row in rows}
 
     def pending_media(self, limit: int | None = None) -> list[sqlite3.Row]:
         sql = "SELECT * FROM media WHERE status != 'done' ORDER BY entry_uid, idx"

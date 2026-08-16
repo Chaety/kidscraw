@@ -30,6 +30,7 @@ from kidscraw.layouts import (
     text_box,
 )
 from kidscraw.models import clean_text, report_details
+from kidscraw.photos import keep as keep_photo
 from kidscraw.storage import Storage
 
 ASSETS_DIR = Path(__file__).parent / "assets"
@@ -60,6 +61,7 @@ class BuildResult:
     entries: int = 0
     photos: int = 0
     videos: int = 0
+    left_out: int = 0          # 등급 때문에 빼 둔 사진
     missing_media: int = 0
     warnings: list[str] = field(default_factory=list)
 
@@ -77,6 +79,8 @@ def build_book(
     child_name: str = "",
     center_name: str = "",
     videos: bool = True,
+    grades: str = "",
+    best_only: bool = False,
 ) -> BuildResult:
     out_dir = Path(out_dir)
     out_dir.mkdir(parents=True, exist_ok=True)
@@ -115,7 +119,14 @@ def build_book(
     current_year = ""
     for row in rows:
         entry_pages = _entry_pages(
-            store, row, media_root, photos_per_page, result, videos=videos
+            store,
+            row,
+            media_root,
+            photos_per_page,
+            result,
+            videos=videos,
+            grades=grades,
+            best_only=best_only,
         )
         if not entry_pages:
             continue
@@ -175,6 +186,8 @@ def _entry_pages(
     result: BuildResult,
     *,
     videos: bool = True,
+    grades: str = "",
+    best_only: bool = False,
 ) -> list[dict[str, Any]]:
     media = store.get_media(row["uid"])
     images: list[dict[str, Any]] = []
@@ -182,6 +195,12 @@ def _entry_pages(
         if item["media_type"] not in ("image", "video"):
             continue
         if item["media_type"] == "video" and not videos:
+            continue
+        # 등급을 매겨 뒀다면 고른 것만 싣는다 (매기지 않은 사진은 그대로)
+        if item["media_type"] == "image" and not keep_photo(
+            item, grades=grades, best_only=best_only
+        ):
+            result.left_out += 1
             continue
         if item["status"] != "done" or not item["path"]:
             result.missing_media += 1
