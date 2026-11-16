@@ -496,3 +496,15 @@ def test_book_ships_its_own_font(populated_store: Storage, tmp_path: Path):
     assert (out / "fonts" / "Pretendard-Bold.ttf").is_file()
     assert (out / "fonts" / "LICENSE-Pretendard.txt").is_file()
     assert 'url("fonts/Pretendard-Regular.ttf")' in (out / "book.css").read_text(encoding="utf-8")
+
+
+def test_book_reports_the_characters_it_dropped(populated_store: Storage, tmp_path: Path):
+    populated_store.conn.execute(
+        "UPDATE entries SET content = ? WHERE uid = 'reports:1000'",
+        ("소꿉놀이를 즐기기도 했습니다. 즐거운 하루",),
+    )
+    populated_store.conn.commit()
+    result = build_book(populated_store, tmp_path / "book")
+    html = result.output.read_text(encoding="utf-8")
+    assert "" not in html
+    assert result.dropped_chars == {"": 2}

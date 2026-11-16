@@ -102,3 +102,25 @@ def test_weather_codes_are_korean():
     assert weather_label("맑음") == "맑음"
     assert weather_label("strange_code") == "strange code"
     assert report_details({"weather": "partly_cloudy"})["날씨"] == "구름 조금"
+
+
+def test_characters_no_font_can_draw_are_removed():
+    """사용자 정의 영역·미지정 번호·짝 잃은 서로게이트는 '글자 없음' 표시(≣)로 그려진다."""
+    from kidscraw.models import clean_text, unprintable_chars
+
+    text = "했습니다. 좋겠습니다.\U000f0001 끝\ud83d"
+    assert clean_text(text) == "했습니다. 좋겠습니다. 끝"
+    assert len(unprintable_chars(text)) == 3
+
+
+def test_split_emoji_halves_are_joined_back():
+    from kidscraw.models import clean_text
+
+    assert clean_text("웃었어요😊") == "웃었어요\U0001F60A"
+
+
+def test_ordinary_emoji_and_symbols_are_kept():
+    from kidscraw.models import clean_text
+
+    text = "사랑해 ♡ 별 ★ 하트 ❤️ 웃음 😊 ^^"
+    assert clean_text(text) == text
