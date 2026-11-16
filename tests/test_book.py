@@ -46,7 +46,9 @@ def test_entry_pages_are_mosaics_with_the_note_on_the_first(
         assert first["type"] == "spread"
         assert first["uid"] == item["uid"]
         assert "text" in first, "첫 쪽에 선생님 글이 없습니다"
-        assert first["areas"].count('"') >= 2
+        assert first["textBox"]["w"] > 0 and first["textBox"]["h"] > 0
+        for tile in first["tiles"]:
+            assert set(tile["box"]) == {"x", "y", "w", "h"}
 
 
 def test_no_blank_pages_at_all(populated_store: Storage, tmp_path: Path):
@@ -57,11 +59,21 @@ def test_no_blank_pages_at_all(populated_store: Storage, tmp_path: Path):
     assert not [p for p in data["pages"] if p["type"] == "blank"]
 
 
-def test_one_view_per_page(populated_store: Storage, tmp_path: Path):
+def test_book_carries_the_theme(populated_store: Storage, tmp_path: Path):
+    result = build_book(populated_store, tmp_path / "book", theme="night")
+    html = result.output.read_text(encoding="utf-8")
+    data = _payload(html)
+    assert data["theme"] == "night"
+    assert set(data["themes"]) >= {"linen", "slate", "white", "night"}
+    assert 'data-theme="night"' in html
+
+
+def test_unknown_theme_falls_back(populated_store: Storage, tmp_path: Path):
     data = _payload(
-        build_book(populated_store, tmp_path / "book").output.read_text(encoding="utf-8")
+        build_book(populated_store, tmp_path / "book", theme="rainbow")
+        .output.read_text(encoding="utf-8")
     )
-    assert data["spreads"] == [[i] for i in range(len(data["pages"]))]
+    assert data["theme"] == "linen"
 
 
 def test_year_chapters_inserted(populated_store: Storage, tmp_path: Path):
@@ -90,33 +102,103 @@ def test_every_photo_appears_somewhere(populated_store: Storage, tmp_path: Path)
     assert placed == result.photos == 9
 
 
-def test_portrait_photos_go_into_tall_tiles(populated_store: Storage, tmp_path: Path):
-    """세로 사진을 가로로 긴 칸에 넣으면 얼굴이 잘린다."""
-    from kidscraw.book import assign_to_slots
-    from kidscraw.layouts import TEMPLATES
+def _set_size(store: Storage, uid: str, idx: int, width: int, height: int) -> None:
+    store.conn.execute(
+        "UPDATE media SET width = ?, height = ? WHERE entry_uid = ? AND idx = ?",
+        (width, height, uid, idx),
+    )
+    store.conn.commit()
 
-    template = next(t for t in TEMPLATES if t.name == "tall-pair-text-right")
-    wide = {"src": "w.jpg", "w": 1600, "h": 900}
-    tall = {"src": "t.jpg", "w": 900, "h": 1600}
 
-    tiles = assign_to_slots(template, [wide, tall])
-    placed = {tile["image"]["src"]: tile["slot"] for tile in tiles}
+def test_photo_boxes_follow_the_photo_shape(populated_store: Storage, tmp_path: Path):
+    """칸을 사진 비율대로 잡으므로 세로 사진은 세로로 긴 칸에 앉는다 (잘리지 않음)."""
+    from kidscraw.layouts import BOARD_ASPECT
 
-    def aspect(slot):
-        _, _, colspan, rowspan = template.rect(slot)
-        return (colspan / 12 * 4 / 3) / (rowspan / 8)
-
-    assert aspect(placed["t.jpg"]) < aspect(placed["w.jpg"])
+    _set_size(populated_store, "reports:1000", 0, 1600, 900)
+    _set_size(populated_store, "reports:1000", 1, 900, 1600)
+    data = _payload(
+        build_book(populated_store, tmp_path / "book").output.read_text(encoding="utf-8")
+    )
+    first = next(p for p in data["pages"] if p.get("uid") == "reports:1000")
+    wide, tall = (t["box"] for t in first["tiles"])
+    assert wide["w"] * BOARD_ASPECT / wide["h"] == pytest.approx(16 / 9, rel=1e-3)
+    assert tall["w"] * BOARD_ASPECT / tall["h"] == pytest.approx(9 / 16, rel=1e-3)
 
 
 def test_photo_order_is_preserved(populated_store: Storage, tmp_path: Path):
-    from kidscraw.book import assign_to_slots
-    from kidscraw.layouts import TEMPLATES
+    data = _payload(
+        build_book(populated_store, tmp_path / "book").output.read_text(encoding="utf-8")
+    )
+    entry = [p for p in data["pages"] if p.get("uid") == "reports:1000"]
+    sources = [t["image"]["src"] for p in entry for t in p["tiles"]]
+    assert sources == sorted(sources)
 
-    template = next(t for t in TEMPLATES if t.name == "six-grid")
-    images = [{"src": f"{i}.jpg", "w": 1600, "h": 900} for i in range(6)]
-    tiles = assign_to_slots(template, images)
-    assert [t["image"]["src"] for t in tiles] == [f"{i}.jpg" for i in range(6)]
+
+def test_same_book_every_time(populated_store: Storage, tmp_path: Path):
+    """다시 만들어도 쪽 구성이 바뀌지 않는다 (웹과 PDF 가 어긋나지 않게)."""
+    first = _payload(build_book(populated_store, tmp_path / "a").output.read_text(encoding="utf-8"))
+    second = _payload(build_book(populated_store, tmp_path / "b").output.read_text(encoding="utf-8"))
+    assert first["pages"] == second["pages"]
+
+
+def test_cover_and_chapters_show_photos(populated_store: Storage, tmp_path: Path):
+    data = _payload(
+        build_book(populated_store, tmp_path / "book").output.read_text(encoding="utf-8")
+    )
+    cover = data["pages"][0]
+    assert len(cover["tiles"]) == 1
+    assert cover["textBox"]["w"] > 0
+    chapters = [p for p in data["pages"] if p["type"] == "chapter"]
+    assert all(p["tiles"] for p in chapters)
+    assert all("사진" in p["stats"] for p in chapters)
+
+
+def test_cover_prefers_the_best_graded_photo(populated_store: Storage, tmp_path: Path):
+    from kidscraw.book import pick_highlights
+
+    images = [
+        {"w": 4, "h": 3, "date": "2025-01-01", "grade": "b", "score": 0.9, "subject": 1},
+        {"w": 4, "h": 3, "date": "2025-01-02", "grade": "a", "score": 0.5, "subject": 1},
+        {"w": 4, "h": 3, "date": "2025-01-03", "grade": "a", "score": 0.99, "subject": 0},
+    ]
+    assert pick_highlights(images, 1, prefer_landscape=True) == [images[1]]
+
+
+def test_highlights_spread_over_the_period():
+    from kidscraw.book import pick_highlights
+
+    images = [{"w": 4, "h": 3, "date": f"2025-01-{i:02d}"} for i in range(1, 31)]
+    picks = pick_highlights(images, 5)
+    assert len(picks) == 5
+    assert picks == sorted(picks, key=lambda im: im["date"])
+    assert picks[0]["date"] < "2025-01-08" and picks[-1]["date"] > "2025-01-22"
+
+
+def test_thumbnails_are_made_for_the_overview(populated_store: Storage, tmp_path: Path):
+    from PIL import Image
+
+    # 픽스처의 1픽셀 사진은 디코딩이 안 되므로, 진짜 사진 한 장으로 바꿔 둔다
+    row = populated_store.conn.execute(
+        "SELECT path FROM media WHERE entry_uid = 'reports:1000' AND idx = 0"
+    ).fetchone()
+    Image.new("RGB", (1600, 1200), (200, 120, 90)).save(populated_store.media_dir / row["path"])
+
+    out = tmp_path / "book"
+    data = _payload(build_book(populated_store, out).output.read_text(encoding="utf-8"))
+    thumbs = [
+        t["image"]["thumb"] for p in data["pages"] for t in p.get("tiles", [])
+        if t["image"].get("thumb")
+    ]
+    assert thumbs
+    assert all((out / thumb).is_file() for thumb in thumbs)
+    with Image.open(out / thumbs[0]) as small:
+        assert max(small.size) <= 480
+
+
+def test_book_without_thumbnails(populated_store: Storage, tmp_path: Path):
+    out = tmp_path / "book"
+    build_book(populated_store, out, thumbnails=False)
+    assert not (out / "thumbs").exists()
 
 
 def test_filters_narrow_the_book(populated_store: Storage, tmp_path: Path):
@@ -253,15 +335,36 @@ def _words(text: str) -> list[str]:
 
 def test_note_chunks_fit_their_tile(populated_store: Storage, tmp_path: Path):
     from kidscraw.book import split_note
-    from kidscraw.layouts import FULL_PAGE_CHARS_PER_LINE, FULL_PAGE_LINES, TEMPLATES, text_box
+    from kidscraw.layouts import FULL_PAGE_CHARS_PER_LINE, FULL_PAGE_LINES, Box, text_capacity
 
-    template = next(t for t in TEMPLATES if t.name == "text-tile-in-quad")
-    chunks = split_note(LONG_NOTE, template, has_title=True, has_details=True)
+    box = Box(0.0, 0.6, 1.0, 0.4)
+    chunks = split_note(LONG_NOTE, box, has_title=True, has_details=True)
 
-    chars, lines = text_box(template)
+    chars, lines = text_capacity(box)
     assert len(chunks[0]) <= chars * lines
     for chunk in chunks[1:]:
         assert len(chunk) <= FULL_PAGE_CHARS_PER_LINE * FULL_PAGE_LINES
+
+
+def test_long_note_continues_beside_the_next_photos(populated_store: Storage, tmp_path: Path):
+    """사진이 여러 쪽이면, 넘친 글은 다음 사진 쪽의 글 칸으로 이어진다."""
+    populated_store.conn.execute(
+        "UPDATE entries SET content = ? WHERE uid = 'reports:1000'", (LONG_NOTE,)
+    )
+    for idx in range(2, 9):
+        populated_store.conn.execute(
+            "INSERT INTO media (entry_uid, idx, media_type, source_url, path, sha256, status,"
+            " width, height, updated_at) SELECT entry_uid, ?, media_type, source_url, path,"
+            " sha256 || ?, status, 4, 3, updated_at FROM media"
+            " WHERE entry_uid = 'reports:1000' AND idx = 0",
+            (idx, str(idx)),
+        )
+    populated_store.conn.commit()
+    data = _payload(
+        build_book(populated_store, tmp_path / "book").output.read_text(encoding="utf-8")
+    )
+    entry = [p for p in data["pages"] if p.get("uid") == "reports:1000"]
+    assert entry[1]["tiles"] and entry[1].get("continued") and entry[1]["text"]
 
 
 def test_short_note_stays_on_one_page(populated_store: Storage, tmp_path: Path):
