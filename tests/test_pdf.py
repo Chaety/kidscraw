@@ -65,3 +65,21 @@ def test_long_note_is_never_cut_off(populated_store: Storage, tmp_path: Path):
     long_book = build_pdf(populated_store, tmp_path / "long.pdf", report=lambda _: None)
 
     assert long_book.pages > short.pages, "긴 글이 이어지는 쪽 없이 잘렸습니다"
+
+
+@korean_font
+@pytest.mark.parametrize("theme", ["linen", "white", "slate", "night"])
+def test_every_theme_prints(populated_store: Storage, tmp_path: Path, theme: str):
+    result = build_pdf(populated_store, tmp_path / f"{theme}.pdf", theme=theme, report=lambda _: None)
+    assert result.entries == 5
+    assert (tmp_path / f"{theme}.pdf").read_bytes().startswith(b"%PDF-")
+
+
+@korean_font
+def test_pdf_follows_the_same_plan_as_the_book(populated_store: Storage, tmp_path: Path):
+    """표지·속표지·쪽 구성이 웹 뷰어와 같다 (글이 짧아 넘칠 일이 없는 경우)."""
+    from kidscraw.book import plan_book
+
+    plan = plan_book(populated_store, videos=False)
+    result = build_pdf(populated_store, tmp_path / "same.pdf", report=lambda _: None)
+    assert result.pages == len(plan.pages)

@@ -1,449 +1,318 @@
-"""포토북 쪽 짜기.
+"""포토북 쪽 짜기 — 사진 비율에 맞춘 조판.
 
-레퍼런스 포토북들이 쓰는 방식은 '사진 칸을 미리 정해 놓고 채우기'가 아니라
-**쪽마다 구성을 바꾸는 것**이다. 어떤 쪽은 큰 사진 한 장이 전면을 덮고, 어떤
-쪽은 작은 사진 여섯 장이 모자이크로 깔리고, 글은 사진과 나란히 한 칸을 차지한다.
+예전에는 12칸 × 8줄 템플릿에 칸을 미리 정해 두고 사진을 끼워 넣었다. 그런데
+사진은 자르지 않기 때문에(얼굴이 날아가므로), 칸 비율과 사진 비율이 다르면
+사진이 칸 안에서 작게 떠 버리고 쪽마다 들쭉날쭉한 빈틈이 생겼다. 시중 포토북이
+'잘 짜여 보이는' 이유는 칸을 사진에 맞추기 때문이다.
 
-여기서 중요한 결정 하나: **선생님 글도 하나의 타일이다.** 글을 별도의 쪽으로
-빼면 항목마다 쪽수가 어긋나 빈 쪽이 생기고, 사진과 글이 서로 떨어져 읽기도
-나빠진다. 글을 타일로 두면 빈 쪽이 아예 생기지 않고 레퍼런스의 짜임새도 살아난다.
+그래서 이제는 **사진의 실제 비율로 칸을 계산한다.**
 
-각 템플릿은 CSS grid-template-areas 문자열이다. 12칸 × 8줄 위에
-  T = 글 타일, A~F = 사진 타일
-로 자리를 잡는다. PDF 조판기도 같은 정의를 읽어 같은 그림을 그린다.
+  * 사진들을 순서대로 몇 줄(또는 몇 단)로 나누는 모든 경우를 따져 보고,
+  * 줄마다 높이를 맞추면 사진이 잘리지 않고 빈틈 없이 한 줄을 채운다
+    (구글 포토·플리커가 쓰는 'justified' 배치와 같은 원리).
+  * 선생님 글은 사진 옆 단이나 아래 띠로 들어가며, 사진이 차지하고 남은
+    자리를 모두 글 칸으로 쓴다.
+  * 그중 사진이 가장 크게 앉고, 글이 들어갈 자리가 넉넉한 구성을 고른다.
+
+결과는 '판(board)' 위의 비율 좌표(0~1)로 내보낸다. 웹 뷰어와 PDF 가 같은 판
+비율(BOARD_ASPECT)을 쓰므로 둘 다 같은 그림이 된다.
 """
 
 from __future__ import annotations
 
 from dataclasses import dataclass
-from typing import Iterator
+from itertools import combinations
+from typing import Iterable, Sequence
 
-COLUMNS = 12
-ROWS = 8
+# 사진·글이 앉는 판의 가로/세로 비율. 웹과 PDF 가 이 비율로 판을 잡는다.
+BOARD_ASPECT = 1.62
+# 칸 사이 간격 (판 높이를 1로 볼 때)
+GAP = 0.022
+
+MAX_PHOTOS = 6               # 한 쪽에 싣는 사진 최대 장수
+MIN_PHOTO_AREA = 0.045       # 이보다 작은 사진은 우표 같아서 감점 (판 넓이 대비)
+UNKNOWN_RATIO = 1.4          # 크기를 모르는 사진은 흔한 가로 사진으로 본다
 
 
 @dataclass(frozen=True)
-class Template:
-    """쪽 하나의 구성."""
+class Box:
+    """판 위의 사각형. 모두 0~1 비율 (x·w 는 판 너비, y·h 는 판 높이 기준)."""
 
-    name: str
-    photos: int
-    areas: tuple[str, ...]      # 줄마다 COLUMNS 글자
-    text: bool = True           # 글 타일(T)이 있는지
-    portrait_friendly: bool = True   # 세로 사진이 많아도 잘 맞는지
+    x: float
+    y: float
+    w: float
+    h: float
+
+    def as_dict(self) -> dict[str, float]:
+        return {k: round(v, 5) for k, v in (("x", self.x), ("y", self.y), ("w", self.w), ("h", self.h))}
 
     @property
-    def slots(self) -> tuple[str, ...]:
-        """사진 타일 이름을 왼쪽 위부터 순서대로."""
-        seen: list[str] = []
-        for row in self.areas:
-            for cell in row:
-                if cell not in seen and cell not in (".", "T"):
-                    seen.append(cell)
-        return tuple(seen)
-
-    def rect(self, slot: str) -> tuple[int, int, int, int]:
-        """타일이 차지하는 (col, row, colspan, rowspan). 0부터 셈."""
-        cols = [c for r in self.areas for c in r]
-        positions = [
-            (i % COLUMNS, i // COLUMNS) for i, cell in enumerate(cols) if cell == slot
-        ]
-        if not positions:
-            raise KeyError(slot)
-        left = min(x for x, _ in positions)
-        top = min(y for _, y in positions)
-        right = max(x for x, _ in positions)
-        bottom = max(y for _, y in positions)
-        return left, top, right - left + 1, bottom - top + 1
-
-    def css(self) -> str:
-        """CSS grid-template-areas 값.
-
-        주의: CSS 는 칸 이름을 **공백으로** 나눈다. "AAAABBBB..." 처럼 붙여 쓰면
-        12칸이 아니라 'AAAABBBB...' 라는 이름 하나로 읽혀 배치가 통째로 무너진다.
-        그래서 한 글자씩 띄워 내보낸다.
-        """
-        return " ".join('"' + " ".join(row) + '"' for row in self.areas)
+    def area(self) -> float:
+        return self.w * self.h
 
 
-def _t(*rows: str) -> tuple[str, ...]:
-    for row in rows:
-        assert len(row) == COLUMNS, f"{row!r} 는 {COLUMNS}칸이 아닙니다"
-    assert len(rows) == ROWS, f"{len(rows)}줄입니다. {ROWS}줄이어야 합니다"
-    return rows
-
-
-# ----------------------------------------------------------------------
-# 템플릿들 — 사진 장수별로 여러 개를 두고 돌려 쓴다.
-# 같은 장수라도 쪽마다 다른 구성을 써야 책장이 넘어가는 맛이 산다.
-# ----------------------------------------------------------------------
-
-TEMPLATES: tuple[Template, ...] = (
-    # ---- 사진 1장 -----------------------------------------------------
-    Template(
-        "hero",
-        1,
-        _t(
-            "AAAAAAAAAAAA",
-            "AAAAAAAAAAAA",
-            "AAAAAAAAAAAA",
-            "AAAAAAAAAAAA",
-            "AAAAAAAAAAAA",
-            "TTTTTTTTTTTT",
-            "TTTTTTTTTTTT",
-            "TTTTTTTTTTTT",
-        ),
-    ),
-    Template(
-        "portrait-beside-text",
-        1,
-        _t(
-            "AAAAAAA.TTTT",
-            "AAAAAAA.TTTT",
-            "AAAAAAA.TTTT",
-            "AAAAAAA.TTTT",
-            "AAAAAAA.TTTT",
-            "AAAAAAA.TTTT",
-            "AAAAAAA.TTTT",
-            "AAAAAAA.TTTT",
-        ),
-    ),
-    # ---- 사진 2장 -----------------------------------------------------
-    Template(
-        "pair-over-text",
-        2,
-        _t(
-            "AAAAAABBBBBB",
-            "AAAAAABBBBBB",
-            "AAAAAABBBBBB",
-            "AAAAAABBBBBB",
-            "AAAAAABBBBBB",
-            "TTTTTTTTTTTT",
-            "TTTTTTTTTTTT",
-            "TTTTTTTTTTTT",
-        ),
-    ),
-    Template(
-        "tall-pair-text-right",
-        2,
-        _t(
-            "AAAAABBBBTTT",
-            "AAAAABBBBTTT",
-            "AAAAABBBBTTT",
-            "AAAAABBBBTTT",
-            "AAAAABBBBTTT",
-            "AAAAABBBBTTT",
-            "AAAAABBBBTTT",
-            "AAAAABBBBTTT",
-        ),
-    ),
-    # ---- 사진 3장 -----------------------------------------------------
-    Template(
-        "big-left-two-right",
-        3,
-        _t(
-            "AAAAAAABBBBB",
-            "AAAAAAABBBBB",
-            "AAAAAAABBBBB",
-            "AAAAAAACCCCC",
-            "AAAAAAACCCCC",
-            "AAAAAAACCCCC",
-            "TTTTTTTTTTTT",
-            "TTTTTTTTTTTT",
-        ),
-    ),
-    Template(
-        "three-across",
-        3,
-        _t(
-            "AAAABBBBCCCC",
-            "AAAABBBBCCCC",
-            "AAAABBBBCCCC",
-            "AAAABBBBCCCC",
-            "AAAABBBBCCCC",
-            "TTTTTTTTTTTT",
-            "TTTTTTTTTTTT",
-            "TTTTTTTTTTTT",
-        ),
-    ),
-    # ---- 사진 4장 -----------------------------------------------------
-    Template(
-        "quad-text-corner",
-        4,
-        _t(
-            "AAAAAABBBBBB",
-            "AAAAAABBBBBB",
-            "AAAAAABBBBBB",
-            "AAAAAABBBBBB",
-            "CCCCCCDDDDDD",
-            "CCCCCCDDDDDD",
-            "TTTTTTTTTTTT",
-            "TTTTTTTTTTTT",
-        ),
-    ),
-    Template(
-        "text-tile-in-quad",
-        4,
-        _t(
-            "AAAAAABBBBBB",
-            "AAAAAABBBBBB",
-            "AAAAAABBBBBB",
-            "AAAAAABBBBBB",
-            "TTTTTTCCCCCC",
-            "TTTTTTCCCCCC",
-            "TTTTTTDDDDDD",
-            "TTTTTTDDDDDD",
-        ),
-    ),
-    # ---- 사진 5장 -----------------------------------------------------
-    Template(
-        "hero-with-strip",
-        5,
-        _t(
-            "AAAAAAAAATTT",
-            "AAAAAAAAATTT",
-            "AAAAAAAAATTT",
-            "AAAAAAAAATTT",
-            "AAAAAAAAATTT",
-            "BBBCCCDDDEEE",
-            "BBBCCCDDDEEE",
-            "BBBCCCDDDEEE",
-        ),
-    ),
-    Template(
-        "mosaic-five",
-        5,
-        _t(
-            "AAAAAABBBCCC",
-            "AAAAAABBBCCC",
-            "AAAAAABBBCCC",
-            "AAAAAADDDEEE",
-            "AAAAAADDDEEE",
-            "AAAAAADDDEEE",
-            "TTTTTTTTTTTT",
-            "TTTTTTTTTTTT",
-        ),
-    ),
-    # ---- 사진 6장 -----------------------------------------------------
-    Template(
-        "six-grid",
-        6,
-        _t(
-            "AAAABBBBCCCC",
-            "AAAABBBBCCCC",
-            "AAAABBBBCCCC",
-            "DDDDEEEEFFFF",
-            "DDDDEEEEFFFF",
-            "DDDDEEEEFFFF",
-            "TTTTTTTTTTTT",
-            "TTTTTTTTTTTT",
-        ),
-    ),
-    Template(
-        "six-with-text-cell",
-        6,
-        _t(
-            "AAAABBBBCCCC",
-            "AAAABBBBCCCC",
-            "AAAABBBBCCCC",
-            "AAAABBBBCCCC",
-            "TTTTDDDDEEEE",
-            "TTTTDDDDEEEE",
-            "TTTTFFFFEEEE",
-            "TTTTFFFFEEEE",
-        ),
-    ),
-)
-
-# 글 없이 사진만 있는 이어지는 쪽 (사진이 많은 날의 두 번째 쪽부터).
-# 1~6장을 모두 받을 수 있어야 사진이 남아 버려지는 일이 없다.
-CONTINUATION: tuple[Template, ...] = (
-    Template(
-        "cont-one",
-        1,
-        _t(
-            "AAAAAAAAAAAA",
-            "AAAAAAAAAAAA",
-            "AAAAAAAAAAAA",
-            "AAAAAAAAAAAA",
-            "AAAAAAAAAAAA",
-            "AAAAAAAAAAAA",
-            "AAAAAAAAAAAA",
-            "AAAAAAAAAAAA",
-        ),
-        text=False,
-    ),
-    Template(
-        "cont-five",
-        5,
-        _t(
-            "AAAAAAAABBBB",
-            "AAAAAAAABBBB",
-            "AAAAAAAABBBB",
-            "AAAAAAAACCCC",
-            "AAAAAAAACCCC",
-            "DDDDDDEEEEEE",
-            "DDDDDDEEEEEE",
-            "DDDDDDEEEEEE",
-        ),
-        text=False,
-    ),
-    Template(
-        "cont-two",
-        2,
-        _t(
-            "AAAAAABBBBBB",
-            "AAAAAABBBBBB",
-            "AAAAAABBBBBB",
-            "AAAAAABBBBBB",
-            "AAAAAABBBBBB",
-            "AAAAAABBBBBB",
-            "AAAAAABBBBBB",
-            "AAAAAABBBBBB",
-        ),
-        text=False,
-    ),
-    Template(
-        "cont-three",
-        3,
-        _t(
-            "AAAAAAAABBBB",
-            "AAAAAAAABBBB",
-            "AAAAAAAABBBB",
-            "AAAAAAAABBBB",
-            "AAAAAAAACCCC",
-            "AAAAAAAACCCC",
-            "AAAAAAAACCCC",
-            "AAAAAAAACCCC",
-        ),
-        text=False,
-    ),
-    Template(
-        "cont-four",
-        4,
-        _t(
-            "AAAAAABBBBBB",
-            "AAAAAABBBBBB",
-            "AAAAAABBBBBB",
-            "AAAAAABBBBBB",
-            "CCCCCCDDDDDD",
-            "CCCCCCDDDDDD",
-            "CCCCCCDDDDDD",
-            "CCCCCCDDDDDD",
-        ),
-        text=False,
-    ),
-    Template(
-        "cont-six",
-        6,
-        _t(
-            "AAAABBBBCCCC",
-            "AAAABBBBCCCC",
-            "AAAABBBBCCCC",
-            "AAAABBBBCCCC",
-            "DDDDEEEEFFFF",
-            "DDDDEEEEFFFF",
-            "DDDDEEEEFFFF",
-            "DDDDEEEEFFFF",
-        ),
-        text=False,
-    ),
-)
-
-MAX_PHOTOS = max(t.photos for t in TEMPLATES)
-MAX_CONTINUATION = max(t.photos for t in CONTINUATION)
-
-
-def _by_photos(pool: tuple[Template, ...], count: int) -> list[Template]:
-    return [t for t in pool if t.photos == count]
-
-
-def plan_entry(photo_count: int, *, seed: int = 0) -> list[Template]:
-    """한 항목을 어떤 템플릿들로 짤지 정한다.
-
-    첫 쪽에는 반드시 글 타일이 들어간다. 사진이 첫 쪽에 다 안 들어가면
-    글 없는 '이어지는 쪽'을 붙인다.
-
-    seed 는 같은 장수라도 쪽마다 다른 구성이 나오도록 돌려 쓰기 위한 것.
-    """
-    if photo_count <= 0:
-        return [_text_only()]
-
-    first_count = min(photo_count, MAX_PHOTOS)
-    candidates = _by_photos(TEMPLATES, first_count)
-    while not candidates and first_count > 1:
-        first_count -= 1
-        candidates = _by_photos(TEMPLATES, first_count)
-    if not candidates:
-        return [_text_only()]
-
-    pages = [candidates[seed % len(candidates)]]
-    remaining = photo_count - first_count
-
-    step = 1
-    while remaining > 0:
-        take = min(remaining, MAX_CONTINUATION)
-        options = _by_photos(CONTINUATION, take)
-        while not options and take > 1:
-            take -= 1
-            options = _by_photos(CONTINUATION, take)
-        if not options:
-            break
-        pages.append(options[(seed + step) % len(options)])
-        remaining -= take
-        step += 1
-
-    return pages
-
-
-def _text_only() -> Template:
-    return Template(
-        "text-only",
-        0,
-        _t(
-            "TTTTTTTTTTTT",
-            "TTTTTTTTTTTT",
-            "TTTTTTTTTTTT",
-            "TTTTTTTTTTTT",
-            "TTTTTTTTTTTT",
-            "TTTTTTTTTTTT",
-            "TTTTTTTTTTTT",
-            "TTTTTTTTTTTT",
-        ),
-    )
-
-
-TEXT_ONLY = _text_only()
+@dataclass(frozen=True)
+class PageLayout:
+    photos: tuple[Box, ...]        # 입력 순서 그대로
+    text: Box | None               # 글 칸 (없으면 None)
+    score: float = 0.0
 
 
 # ----------------------------------------------------------------------
 # 글이 몇 자나 들어가는가
 # ----------------------------------------------------------------------
 #
-# 글 타일에 안 들어가는 글은 **잘라내지 않고 다음 쪽으로 넘긴다.** 그러려면
-# 조판 전에 '이 칸에 몇 줄이 들어가는지'를 알아야 한다. 웹 뷰어(12.5px/1.75)와
-# PDF(9pt/15pt)가 거의 같은 밀도라서 아래 한 쌍의 숫자로 둘 다 맞는다.
-# 넉넉하게 잡아 두면 잘리는 대신 여백이 조금 남을 뿐이라, 일부러 보수적으로 센다.
+# 글 칸에 안 들어가는 글은 **잘라내지 않고 다음 쪽으로 넘긴다.** 그러려면
+# 조판 전에 '이 칸에 몇 줄이 들어가는지'를 알아야 한다. 웹 뷰어와 PDF 가
+# 판 크기 대비 같은 글자 밀도를 쓰도록 맞춰 두었다. 넉넉하게 잡으면 잘리는
+# 대신 여백이 조금 남을 뿐이라, 일부러 보수적으로 센다.
 
-FULL_PAGE_CHARS_PER_LINE = 74   # 전면 폭에 들어가는 한글 글자 수
-FULL_PAGE_LINES = 28            # 전면 높이에 들어가는 줄 수
+FULL_PAGE_CHARS_PER_LINE = 70   # 판 전체 폭에 들어가는 글자 수 (띄어쓰기 섞인 한글 기준)
+FULL_PAGE_LINES = 22            # 판 전체 높이에 들어가는 줄 수
+TITLE_LINES = 2                 # 제목이 차지하는 줄 수(대략)
+DETAIL_LINES = 2                # 아래 정보 줄(식사·낮잠 등)
 
 
-def text_box(template: Template) -> tuple[int, int]:
-    """글 타일에 들어가는 (한 줄 글자 수, 줄 수)."""
-    try:
-        _, _, colspan, rowspan = template.rect("T")
-    except KeyError:
+def text_capacity(box: Box | None) -> tuple[int, int]:
+    """글 칸에 들어가는 (한 줄 글자 수, 줄 수)."""
+    if box is None or box.w <= 0 or box.h <= 0:
         return 0, 0
-    chars = max(8, int(FULL_PAGE_CHARS_PER_LINE * colspan / COLUMNS))
-    lines = max(1, int(FULL_PAGE_LINES * rowspan / ROWS))
+    chars = max(8, int(FULL_PAGE_CHARS_PER_LINE * box.w))
+    lines = max(1, int(FULL_PAGE_LINES * box.h))
     return chars, lines
 
 
-def distribute(photo_count: int, pages: list[Template]) -> Iterator[tuple[Template, int, int]]:
-    """각 쪽에 사진을 몇 장씩 나눠 담을지. (템플릿, 시작index, 장수)"""
+FULL_BOX = Box(0.0, 0.0, 1.0, 1.0)
+
+
+def lines_needed(text: str, chars_per_line: int) -> int:
+    """이 폭으로 쓰면 몇 줄이 되는지. 문단(줄바꿈)마다 새 줄."""
+    if not text or chars_per_line <= 0:
+        return 0
+    return sum(max(1, -(-len(p) // chars_per_line)) for p in text.split("\n"))
+
+
+# ----------------------------------------------------------------------
+# 사진 배치
+# ----------------------------------------------------------------------
+
+
+def ratio_of(width: object, height: object) -> float:
+    if isinstance(width, (int, float)) and isinstance(height, (int, float)) and width > 0 and height > 0:
+        # 너무 극단적인 비율(파노라마 등)은 배치를 망치므로 범위를 묶는다
+        return min(4.5, max(0.25, width / height))
+    return UNKNOWN_RATIO
+
+
+def _compositions(n: int) -> Iterable[tuple[int, ...]]:
+    """n 장을 순서대로 여러 묶음으로 나누는 모든 방법. (2, 1) = 앞 2장, 뒤 1장."""
+    for k in range(1, n + 1):
+        for cuts in combinations(range(1, n), k - 1):
+            bounds = (0, *cuts, n)
+            yield tuple(bounds[i + 1] - bounds[i] for i in range(k))
+
+
+def _rows(ratios: Sequence[float], groups: tuple[int, ...], width: float, height: float, gap: float):
+    """사진을 groups 대로 줄지어 놓을 때 각 사진의 (x, y, w, h). 판 단위(가로=비율)."""
+    sums, counts, start = [], [], 0
+    for size in groups:
+        sums.append(sum(ratios[start : start + size]))
+        counts.append(size)
+        start += size
+    k = len(groups)
+    inv = sum(1 / s for s in sums)
+    # 쓰는 폭 w 에 대해 전체 높이 = w*Σ(1/A) - gap*Σ((m-1)/A) + gap*(k-1)
+    fixed = -gap * sum((m - 1) / s for m, s in zip(counts, sums)) + gap * (k - 1)
+    used_w = min(width, (height - fixed) / inv)
+    row_heights = [(used_w - gap * (m - 1)) / s for m, s in zip(counts, sums)]
+    if min(row_heights) <= 0:
+        return None
+    total_h = sum(row_heights) + gap * (k - 1)
+
+    boxes = []
+    top = (height - total_h) / 2
     start = 0
-    for template in pages:
-        take = min(template.photos, photo_count - start)
-        yield template, start, max(0, take)
-        start += take
+    for size, row_h in zip(groups, row_heights):
+        left = (width - used_w) / 2
+        for ratio in ratios[start : start + size]:
+            w = row_h * ratio
+            boxes.append((left, top, w, row_h))
+            left += w + gap
+        top += row_h + gap
+        start += size
+    return boxes
+
+
+def _columns(ratios: Sequence[float], groups: tuple[int, ...], width: float, height: float, gap: float):
+    """줄 대신 세로 단으로 쌓는 배치. 가로·세로를 바꿔 _rows 를 쓴다."""
+    flipped = _rows([1 / r for r in ratios], groups, height, width, gap)
+    if flipped is None:
+        return None
+    return [(y, x, h, w) for x, y, w, h in flipped]
+
+
+def arrange(
+    ratios: Sequence[float], width: float, height: float, gap: float = GAP
+) -> tuple[list[tuple[float, float, float, float]], float]:
+    """사진들을 width × height 영역에 잘리지 않게 가장 크게 앉힌다.
+
+    돌려주는 값: (사진마다 (x, y, w, h), 점수). 영역이 없으면 ([], -1).
+    """
+    n = len(ratios)
+    if n == 0 or width <= 0 or height <= 0:
+        return [], -1.0
+
+    best: list[tuple[float, float, float, float]] = []
+    best_score = -1e9
+    for groups in _compositions(n):
+        for layout in (_rows, _columns):
+            if layout is _columns and len(groups) == 1 and n == 1:
+                continue        # 한 장은 줄이나 단이나 같다
+            boxes = layout(ratios, groups, width, height, gap)
+            if not boxes:
+                continue
+            score = _photo_score(boxes)
+            if score > best_score:
+                best, best_score = boxes, score
+    return best, best_score
+
+
+def _photo_score(boxes: list[tuple[float, float, float, float]]) -> float:
+    board = BOARD_ASPECT
+    areas = [w * h / board for _, _, w, h in boxes]
+    score = sum(areas)
+    for area in areas:
+        if area < MIN_PHOTO_AREA:
+            score -= (MIN_PHOTO_AREA - area) * 3
+    # 한 쪽 안에서 사진 크기가 너무 차이 나면 어수선하다 (큰 한 장 + 작은 여럿은 괜찮게 느슨히)
+    if len(areas) > 1 and max(areas) > min(areas) * 9:
+        score -= 0.05
+    return score
+
+
+# ----------------------------------------------------------------------
+# 쪽 하나 짜기
+# ----------------------------------------------------------------------
+
+# 글 칸 후보: 옆 단(너비 비율) / 아래 띠(높이 비율)
+SIDE_WIDTHS = (0.30, 0.36, 0.42, 0.5)
+BAND_HEIGHTS = (0.24, 0.32, 0.42)
+
+
+def layout_page(
+    ratios: Sequence[float],
+    *,
+    text: str = "",
+    reserve_lines: int = 0,
+    want_text: bool = True,
+    flip: bool = False,
+) -> PageLayout:
+    """사진(비율 목록)과 글로 쪽 하나를 짠다.
+
+    want_text 가 False 면 사진만 있는 쪽이다. flip 은 글 단을 왼쪽에 두는지
+    (쪽마다 바꿔 주면 책장 넘기는 맛이 산다).
+    """
+    W, H, g = BOARD_ASPECT, 1.0, GAP
+    n = len(ratios)
+
+    if not want_text:
+        if n == 0:
+            return PageLayout((), None, 0.0)
+        boxes, score = arrange(ratios, W, H, g)
+        return PageLayout(tuple(_norm(b) for b in boxes), None, score)
+
+    if n == 0:
+        return PageLayout((), FULL_BOX, 0.0)
+
+    candidates: list[PageLayout] = []
+
+    # 옆 단에 글
+    for frac in SIDE_WIDTHS:
+        text_w = W * frac
+        area_w = W - text_w - g
+        boxes, _ = arrange(ratios, area_w, H, g)
+        if not boxes:
+            continue
+        # 사진을 글 반대쪽으로 붙이고, 남는 폭은 모두 글 칸으로 준다
+        right = max(x + w for x, _, w, _ in boxes)
+        left = min(x for x, _, _, _ in boxes)
+        shift = -left
+        boxes = [(x + shift, y, w, h) for x, y, w, h in boxes]
+        used = right - left
+        text_box = (used + g, 0.0, W - used - g, H)
+        if flip:
+            boxes = [(W - x - w, y, w, h) for x, y, w, h in boxes]
+            text_box = (0.0, 0.0, W - used - g, H)
+        candidates.append(_finish(boxes, text_box, text, reserve_lines))
+
+    # 아래 띠에 글
+    for frac in BAND_HEIGHTS:
+        text_h = H * frac
+        area_h = H - text_h - g
+        boxes, _ = arrange(ratios, W, area_h, g)
+        if not boxes:
+            continue
+        top = min(y for _, y, _, _ in boxes)
+        bottom = max(y + h for _, y, _, h in boxes)
+        boxes = [(x, y - top, w, h) for x, y, w, h in boxes]
+        used = bottom - top
+        text_box = (0.0, used + g, W, H - used - g)
+        candidates.append(_finish(boxes, text_box, text, reserve_lines))
+
+    return max(candidates, key=lambda c: c.score)
+
+
+def _finish(boxes, text_box, text: str, reserve_lines: int) -> PageLayout:
+    photos = tuple(_norm(b) for b in boxes)
+    note = _norm(text_box)
+    chars, lines = text_capacity(note)
+    if chars < 14 or lines < 4:
+        return PageLayout(photos, note, -1e6)        # 글 칸이 너무 좁다
+
+    score = _photo_score(boxes)
+    # 글이 들어갈 자리: 필요한 만큼만 점수로 친다 (빈 글 칸은 점수가 안 된다)
+    needed = lines_needed(text, chars) + reserve_lines
+    used_frac = min(1.0, needed / lines) if lines else 0.0
+    score += note.area * used_frac * 0.85
+    # 글이 넘쳐서 다음 쪽으로 가면 아쉽다 — 그만큼 감점
+    if needed > lines:
+        score -= 0.12 + min(0.3, (needed - lines) / max(lines, 1) * 0.1)
+    # 한 줄이 너무 길면 읽기 힘들다
+    if chars > 54:
+        score -= (chars - 54) * 0.004
+    return PageLayout(photos, note, score)
+
+
+def _norm(box: tuple[float, float, float, float]) -> Box:
+    x, y, w, h = box
+    return Box(x / BOARD_ASPECT, y, w / BOARD_ASPECT, h)
+
+
+# ----------------------------------------------------------------------
+# 항목 하나를 몇 쪽으로 나눌 것인가
+# ----------------------------------------------------------------------
+
+
+def split_counts(photo_count: int, *, with_text: bool = True) -> list[int]:
+    """사진을 쪽마다 몇 장씩 실을지. 첫 쪽은 글과 함께 앉는다.
+
+    6장 + 2장처럼 끝 쪽이 허전해지지 않도록 고르게 나눈다.
+    """
+    if photo_count <= 0:
+        return [0]
+    weight = 1 if with_text else 0             # 글 칸은 사진 한 장쯤 자리를 차지한다
+    pages = -(-(photo_count + weight) // MAX_PHOTOS)
+    if pages == 1:
+        return [photo_count]
+    per = (photo_count + weight) / pages
+    first = max(1, min(MAX_PHOTOS - weight, int(per - weight + 0.5)))
+    rest = photo_count - first
+    others = pages - 1
+    base, extra = divmod(rest, others)
+    counts = [first] + [base + (1 if i < extra else 0) for i in range(others)]
+    # 혹시 한 쪽이 최대를 넘으면 쪽을 하나 더 쓴다
+    while max(counts[1:]) > MAX_PHOTOS:
+        others += 1
+        base, extra = divmod(rest, others)
+        counts = [first] + [base + (1 if i < extra else 0) for i in range(others)]
+    return counts

@@ -36,6 +36,7 @@ class Config:
     child_name: str = ""
     center_name: str = ""
     book_videos: bool = True
+    book_theme: str = "linen"
     photo_grade: str = ""      # "" / "all" / "a" / "ab"
     best_only: bool = False    # 비슷한 사진 묶음마다 한 장만
     only_child: bool = False   # 우리 아이가 나온 사진만
@@ -140,6 +141,7 @@ def load_config(
         cfg.child_name = book.get("child_name", "") or ""
         cfg.center_name = book.get("center_name", "") or ""
         cfg.book_videos = bool(book.get("videos", True))
+        cfg.book_theme = str(book.get("theme", cfg.book_theme) or cfg.book_theme).strip().lower()
         cfg.photo_grade = str(book.get("photo_grade", "") or "").strip().lower()
         cfg.best_only = bool(book.get("best_only", False))
         cfg.only_child = bool(book.get("only_child", False))

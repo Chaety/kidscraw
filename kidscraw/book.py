@@ -1,11 +1,12 @@
 """수집한 알림장을 '책'으로 조판해서 정적 HTML로 내보낸다.
 
 조판 규칙
-  * 표지 1장 → 그 뒤로는 두 쪽씩 펼침면(spread).
-  * 한 항목(알림장/앨범)은 왼쪽 사진면 + 오른쪽 글면이 같은 펼침면에 오도록
-    필요하면 빈 쪽을 끼워 넣는다.
-  * 사진이 많으면 사진면을 여러 장으로 나눈다.
-  * 연도가 바뀌면 속표지를 한 장 넣는다.
+  * 표지(대표 사진 한 장) → 연도 속표지(그해 사진 콜라주) → 하루치씩.
+  * 하루치는 사진 비율에 맞춰 짠 쪽(layouts.layout_page)에 사진과 선생님 글이
+    함께 앉는다. 사진이 많으면 쪽을 고르게 나누고, 글이 길면 다음 쪽 글 칸으로
+    이어진다. 사진도 글도 자르지 않는다.
+  * 쪽 계획(plan_book)은 웹 뷰어와 PDF 가 **같이** 쓴다. 그래서 화면에서 본 책과
+    인쇄본의 쪽 구성이 같다.
 
 결과물은 data/book/index.html 하나로 열린다 (서버 없이 더블클릭 가능).
 """
@@ -16,22 +17,23 @@ import json
 import shutil
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Any
+from typing import Any, Callable
 
 from kidscraw.layouts import (
-    COLUMNS,
+    DETAIL_LINES,
+    FULL_BOX,
     FULL_PAGE_CHARS_PER_LINE,
     FULL_PAGE_LINES,
-    ROWS,
-    TEXT_ONLY,
-    Template,
-    distribute,
-    plan_entry,
-    text_box,
+    TITLE_LINES,
+    Box,
+    layout_page,
+    ratio_of,
+    split_counts,
+    text_capacity,
 )
 from kidscraw.models import clean_text, report_details
 from kidscraw.photos import keep as keep_photo
-from kidscraw.storage import Storage
+from kidscraw.storage import Storage, image_size
 
 ASSETS_DIR = Path(__file__).parent / "assets"
 
@@ -53,6 +55,23 @@ MONTH_LABEL = [
 ]
 WEEKDAYS = ["월", "화", "수", "목", "금", "토", "일"]
 
+# 책 색 구성. 웹 뷰어(book.css 의 data-theme)와 PDF 가 같은 이름을 쓴다.
+THEMES = {
+    "slate": {"label": "슬레이트", "paper": "#5c6478", "chapter": "#666e83", "cover": "#6f5348",
+              "ink": "#fdfaf6", "soft": "#d9d3cb", "accent": "#e2bdb4", "rule": "#8d94a6",
+              "chip_ink": "#4a5163"},
+    "linen": {"label": "리넨", "paper": "#f6f1e9", "chapter": "#ece4d7", "cover": "#e9dfcf",
+              "ink": "#3b332c", "soft": "#7a6e62", "accent": "#b5776a", "rule": "#d8cdbd",
+              "chip_ink": "#ffffff"},
+    "white": {"label": "화이트", "paper": "#ffffff", "chapter": "#f4f4f2", "cover": "#f4f4f2",
+              "ink": "#222222", "soft": "#6b6b6b", "accent": "#3d7a6e", "rule": "#e3e3e0",
+              "chip_ink": "#ffffff"},
+    "night": {"label": "나이트", "paper": "#1f2124", "chapter": "#26292d", "cover": "#17181a",
+              "ink": "#f1ede6", "soft": "#a8a39b", "accent": "#d8b26e", "rule": "#3a3d42",
+              "chip_ink": "#1f2124"},
+}
+DEFAULT_THEME = "linen"
+
 
 @dataclass
 class BuildResult:
@@ -64,6 +83,151 @@ class BuildResult:
     left_out: int = 0          # 등급 때문에 빼 둔 사진
     missing_media: int = 0
     warnings: list[str] = field(default_factory=list)
+
+
+@dataclass
+class BookPlan:
+    """웹 뷰어와 PDF 가 함께 쓰는 쪽 계획."""
+
+    title: str
+    pages: list[dict[str, Any]]
+    toc: list[dict[str, Any]]
+    result: BuildResult
+    child_name: str = ""
+    center: str = ""
+
+
+def plan_book(
+    store: Storage,
+    *,
+    child_id: str | None = None,
+    kinds: list[str] | None = None,
+    since: str | None = None,
+    until: str | None = None,
+    title: str = "",
+    child_name: str = "",
+    center_name: str = "",
+    videos: bool = True,
+    grades: str = "",
+    best_only: bool = False,
+    subject_only: bool = False,
+    output: Path | None = None,
+) -> BookPlan:
+    """표지부터 마지막 쪽까지 무엇을 어디에 앉힐지 정한다.
+
+    사진은 {"path": 파일 경로, "rel": media 폴더 기준 경로, "w", "h", "video", ...}
+    로 들어가고, 쪽마다 판 위의 자리(box, 0~1 비율)가 붙는다.
+    """
+    children = {c.id: c for c in store.get_children()}
+    kinds = kinds or ["reports", "albums"]
+    result = BuildResult(output=output or Path("."))
+
+    subject = children.get(child_id) if child_id else next(iter(children.values()), None)
+    # 설정에 적어 둔 값이 있으면 그것을 쓴다. 아이 정보에 어린이집 이름이
+    # 없는 계정이 있어서, 표지가 허전해지지 않도록 직접 넣을 수 있게 했다.
+    name = child_name or (subject.name if subject else "") or "우리 아이"
+    center = center_name or (subject.center_name if subject else "")
+    book_title = title or f"{name}의 알림장"
+
+    rows = list(
+        store.iter_entries(
+            child_id=child_id, kinds=kinds, since=since, until=until, ascending=True
+        )
+    )
+
+    # 1) 항목마다 쪽을 짠다. 연도 속표지와 표지는 사진을 다 모은 뒤에 고른다.
+    pages: list[dict[str, Any]] = []
+    toc: list[dict[str, Any]] = []
+    years: dict[str, dict[str, Any]] = {}
+    all_images: list[dict[str, Any]] = []
+    current_year = ""
+
+    for row in rows:
+        images = _entry_images(
+            store, row, result, videos=videos, grades=grades,
+            best_only=best_only, subject_only=subject_only,
+        )
+        entry_pages = _entry_pages(row, images, flip=result.entries % 2 == 1)
+        if not entry_pages:
+            continue
+
+        year = (row["date"] or "")[:4]
+        if year and year != current_year:
+            current_year = year
+            chapter = {"type": "chapter", "year": year, "title": f"{year}년"}
+            years[year] = {"page": chapter, "images": [], "entries": 0}
+            pages.append(chapter)
+        if year in years:
+            years[year]["entries"] += 1
+            years[year]["images"].extend(images)
+        all_images.extend(images)
+
+        start_index = len(pages)
+        pages.extend(entry_pages)
+        result.entries += 1
+        # '사진' 수에는 동영상도 함께 센다 (쪽에 앉는 칸 수)
+        result.photos += len(images)
+        result.videos += sum(1 for im in images if im["video"])
+
+        toc.append(
+            {
+                "page": start_index,
+                "uid": row["uid"],
+                "date": row["date"],
+                "year": year,
+                "month": (row["date"] or "")[5:7],
+                "kind": row["kind"],
+                "label": _entry_label(row),
+                "preview": (entry_pages[0].get("text") or "")[:60],
+            }
+        )
+
+    # 2) 연도 속표지: 그해 대표 사진 몇 장으로 콜라주
+    for year, info in years.items():
+        stills = [im for im in info["images"] if not im["video"]]
+        picks = pick_highlights(stills, 5)
+        page = info["page"]
+        page["stats"] = f"알림장·앨범 {info['entries']}편 · 사진 {len(stills)}장"
+        layout = layout_page(
+            [ratio_of(im["w"], im["h"]) for im in picks],
+            text="가" * 90,
+        )
+        page["tiles"] = [
+            {"box": box.as_dict(), "image": im} for box, im in zip(layout.photos, picks)
+        ]
+        page["textBox"] = (layout.text or FULL_BOX).as_dict()
+
+    # 3) 표지: 대표 사진 한 장
+    stills = [im for im in all_images if not im["video"]]
+    cover_pick = pick_highlights(stills, 1, prefer_landscape=True)
+    cover: dict[str, Any] = {
+        "type": "cover",
+        "title": book_title,
+        "subtitle": _cover_subtitle(rows),
+        "center": center or _class_from_entries(rows),
+        "tiles": [],
+    }
+    if cover_pick:
+        layout = layout_page(
+            [ratio_of(cover_pick[0]["w"], cover_pick[0]["h"])], text="가" * 160
+        )
+        cover["tiles"] = [{"box": layout.photos[0].as_dict(), "image": cover_pick[0]}]
+        cover["textBox"] = (layout.text or FULL_BOX).as_dict()
+    else:
+        cover["textBox"] = FULL_BOX.as_dict()
+    pages.insert(0, cover)
+    for item in toc:
+        item["page"] += 1
+
+    # 사진 확대 보기에서 '몇 번째 사진'인지 알 수 있게 번호를 매긴다
+    for index, page in enumerate(pages):
+        page["n"] = index
+
+    result.pages = len(pages)
+    return BookPlan(
+        title=book_title, pages=pages, toc=toc, result=result,
+        child_name=name, center=cover["center"],
+    )
 
 
 def build_book(
@@ -82,92 +246,52 @@ def build_book(
     grades: str = "",
     best_only: bool = False,
     subject_only: bool = False,
+    theme: str = DEFAULT_THEME,
+    thumbnails: bool = True,
+    report: Callable[[str], None] | None = None,
 ) -> BuildResult:
     out_dir = Path(out_dir)
     out_dir.mkdir(parents=True, exist_ok=True)
 
-    children = {c.id: c for c in store.get_children()}
-    kinds = kinds or ["reports", "albums"]
-
-    pages: list[dict[str, Any]] = []
-    toc: list[dict[str, Any]] = []
-    result = BuildResult(output=out_dir / "index.html")
-
-    subject = children.get(child_id) if child_id else next(iter(children.values()), None)
-    # 설정에 적어 둔 값이 있으면 그것을 쓴다. 아이 정보에 어린이집 이름이
-    # 없는 계정이 있어서, 표지가 허전해지지 않도록 직접 넣을 수 있게 했다.
-    name = child_name or (subject.name if subject else "") or "우리 아이"
-    center = center_name or (subject.center_name if subject else "")
-    book_title = title or f"{name}의 알림장"
+    plan = plan_book(
+        store,
+        child_id=child_id, kinds=kinds, since=since, until=until, title=title,
+        child_name=child_name, center_name=center_name, videos=videos, grades=grades,
+        best_only=best_only, subject_only=subject_only, output=out_dir / "index.html",
+    )
+    result = plan.result
 
     media_root = _relative_media_root(out_dir, store.media_dir)
-
-    rows = list(
-        store.iter_entries(
-            child_id=child_id, kinds=kinds, since=since, until=until, ascending=True
-        )
+    thumbs = (
+        _make_thumbnails(plan.pages, store.media_dir, out_dir, report=report)
+        if thumbnails
+        else {}
     )
 
-    pages.append(
-        {
-            "type": "cover",
-            "title": book_title,
-            "subtitle": _cover_subtitle(rows),
-            "center": center or _class_from_entries(rows),
-        }
-    )
-
-    current_year = ""
-    for row in rows:
-        entry_pages = _entry_pages(
-            store,
-            row,
-            media_root,
-            photos_per_page,
-            result,
-            videos=videos,
-            grades=grades,
-            best_only=best_only,
-            subject_only=subject_only,
-        )
-        if not entry_pages:
-            continue
-
-        year = (row["date"] or "")[:4]
-        if year and year != current_year:
-            current_year = year
-            pages.append({"type": "chapter", "year": year, "title": f"{year}년"})
-
-        start_index = len(pages)
-        pages.extend(entry_pages)
-
-        result.entries += 1
-        toc.append(
-            {
-                "page": start_index,
-                "uid": row["uid"],
-                "date": row["date"],
-                "year": year,
-                "month": (row["date"] or "")[5:7],
-                "kind": row["kind"],
-                "label": _entry_label(row),
-                "preview": (entry_pages[0].get("text") or "")[:60],
-            }
-        )
-
-    for index, page in enumerate(pages):
-        page["n"] = index
-
-    result.pages = len(pages)
+    seen: set[int] = set()
+    for page in plan.pages:
+        for tile in page.get("tiles", []):
+            image = tile["image"]
+            if id(image) in seen:
+                continue
+            seen.add(id(image))
+            rel = image.pop("rel")
+            image.pop("path", None)
+            for key in ("grade", "score", "pick", "subject"):
+                image.pop(key, None)
+            image["src"] = f"{media_root}/{rel}"
+            if rel in thumbs:
+                image["thumb"] = thumbs[rel]
 
     data = {
-        "title": book_title,
+        "title": plan.title,
         "childName": child_name,
         "generatedAt": _now_iso(),
-        "pages": pages,
-        "toc": toc,
-        "spreads": _spreads(len(pages)),
+        "pages": plan.pages,
+        "toc": plan.toc,
         "monthLabels": MONTH_LABEL,
+        "theme": theme if theme in THEMES else DEFAULT_THEME,
+        "themes": {key: value["label"] for key, value in THEMES.items()},
     }
 
     _write_assets(out_dir)
@@ -180,11 +304,9 @@ def build_book(
 # ----------------------------------------------------------------------
 
 
-def _entry_pages(
+def _entry_images(
     store: Storage,
     row: Any,
-    media_root: str,
-    photos_per_page: int,
     result: BuildResult,
     *,
     videos: bool = True,
@@ -192,9 +314,9 @@ def _entry_pages(
     best_only: bool = False,
     subject_only: bool = False,
 ) -> list[dict[str, Any]]:
-    media = store.get_media(row["uid"])
+    """이 항목에 실을 사진·동영상."""
     images: list[dict[str, Any]] = []
-    for item in media:
+    for item in store.get_media(row["uid"]):
         if item["media_type"] not in ("image", "video"):
             continue
         if item["media_type"] == "video" and not videos:
@@ -209,18 +331,37 @@ def _entry_pages(
             result.missing_media += 1
             continue
         is_video = item["media_type"] == "video"
+        rel = str(item["path"]).replace("\\", "/")
+        width, height = item["width"], item["height"]
+        if not is_video and not (width and height):
+            # 예전에 받아 크기가 안 적힌 사진은 파일 머리만 읽어 잰다 (빠르다)
+            width, height = image_size(store.media_dir / rel)
         images.append(
             {
-                "src": f"{media_root}/{item['path']}",
+                "rel": rel,
+                "path": store.media_dir / rel,
                 # 동영상은 크기를 모르니 가로 화면 비율로 자리를 잡는다
-                "w": item["width"] or (16 if is_video else None),
-                "h": item["height"] or (9 if is_video else None),
+                "w": width or (16 if is_video else None),
+                "h": height or (9 if is_video else None),
                 "video": is_video,
+                "date": row["date"],
+                "grade": _get(item, "grade"),
+                "score": _get(item, "score"),
+                "pick": _get(item, "pick"),
+                "subject": _get(item, "subject"),
             }
         )
-        if is_video:
-            result.videos += 1
+    return images
 
+
+def _get(row: Any, key: str) -> Any:
+    try:
+        return row[key]
+    except (IndexError, KeyError):
+        return None
+
+
+def _entry_pages(row: Any, images: list[dict[str, Any]], *, flip: bool = False) -> list[dict[str, Any]]:
     text = clean_text(row["content"] or "")
     try:
         raw = json.loads(row["raw"] or "{}")
@@ -230,8 +371,6 @@ def _entry_pages(
 
     if not images and not text and not row["title"]:
         return []
-
-    result.photos += len(images)
 
     header = {
         "date": row["date"],
@@ -244,44 +383,60 @@ def _entry_pages(
         "className": row["class_name"] or "",
     }
 
-    # 레퍼런스 포토북처럼 '쪽마다 구성이 바뀌는' 모자이크로 짠다.
-    # 글은 별도 쪽이 아니라 타일 하나로 들어가므로 빈 쪽이 생기지 않는다.
-    seed = abs(hash(row["uid"])) % 7
-    templates = plan_entry(len(images), seed=seed)
+    has_note = bool(text or header["title"] or details)
+    reserve = (TITLE_LINES if header["title"] else 0) + (DETAIL_LINES if details else 0)
+    counts = split_counts(len(images), with_text=has_note)
 
     pages: list[dict[str, Any]] = []
-    chunks: list[str] = []
-    for position, (template, start, take) in enumerate(distribute(len(images), templates)):
-        tiles = assign_to_slots(template, images[start : start + take])
+    rest = text
+    start = 0
+    for position, count in enumerate(counts):
+        chunk = images[start : start + count]
+        start += count
+        first = position == 0
+        want_text = (first and has_note) or bool(rest)
+        layout = layout_page(
+            [ratio_of(im["w"], im["h"]) for im in chunk],
+            text=rest,
+            reserve_lines=reserve if first else 0,
+            want_text=want_text,
+            # 쪽마다 글 단을 좌우로 바꿔 준다
+            flip=flip != (position % 2 == 1),
+        )
         page: dict[str, Any] = {
             "type": "spread",
             **header,
-            "template": template.name,
-            "areas": template.css(),
-            "tiles": tiles,
-            "part": position + 1,
-            "parts": len(templates),
+            "tiles": [
+                {"box": box.as_dict(), "image": im} for box, im in zip(layout.photos, chunk)
+            ],
         }
-        if template.text and position == 0:
-            chunks = split_note(
-                text, template, has_title=bool(header["title"]), has_details=bool(details)
-            )
-            page["text"] = chunks[0]
-            page["details"] = details
-            # 검색은 잘린 조각이 아니라 글 전체를 대상으로 한다
-            page["search"] = f"{row['title']} {text} {row['author']}".lower()
+        if want_text and layout.text is not None:
+            chars, lines = text_capacity(layout.text)
+            piece, rest = fit_text(rest, chars, max(1, lines - (reserve if first else 0)))
+            page["textBox"] = layout.text.as_dict()
+            page["text"] = piece
+            if first:
+                page["details"] = details
+                # 검색은 잘린 조각이 아니라 글 전체를 대상으로 한다
+                page["search"] = f"{row['title']} {text} {row['author']}".lower()
+            else:
+                page["continued"] = True
         pages.append(page)
 
-    # 한 칸에 다 못 담은 글은 **잘라내지 않고** 이어지는 쪽으로 넘긴다.
-    for chunk in chunks[1:]:
+    # 사진 쪽을 다 쓰고도 남은 글은 **잘라내지 않고** 글만 있는 쪽으로 넘긴다.
+    guard = 0
+    while rest and guard < 200:
+        guard += 1
+        piece, rest = fit_text(rest, FULL_PAGE_CHARS_PER_LINE, FULL_PAGE_LINES)
+        if not piece:            # 더 못 나누면 남은 것을 통째로 (무한루프 방지)
+            piece, rest = rest, ""
         pages.append(
             {
                 "type": "spread",
                 **header,
-                "template": TEXT_ONLY.name,
-                "areas": TEXT_ONLY.css(),
                 "tiles": [],
-                "text": chunk,
+                "textBox": FULL_BOX.as_dict(),
+                "text": piece,
                 "continued": True,
             }
         )
@@ -289,16 +444,69 @@ def _entry_pages(
     for position, page in enumerate(pages, start=1):
         page["part"] = position
         page["parts"] = len(pages)
-
     return pages
+
+
+def pick_highlights(
+    images: list[dict[str, Any]], count: int, *, prefer_landscape: bool = False
+) -> list[dict[str, Any]]:
+    """표지·속표지에 쓸 사진을 고른다. 고른 사진은 원래 순서(날짜순)로 돌려준다.
+
+    등급을 매겨 뒀다면 우리 아이가 나온 A급 대표 사진부터, 아니면 기간 전체에
+    고르게 퍼지도록 고른다.
+    """
+    if not images or count <= 0:
+        return []
+    order = {id(im): i for i, im in enumerate(images)}
+
+    def landscape(im: dict[str, Any]) -> bool:
+        return ratio_of(im["w"], im["h"]) >= 1.15
+
+    graded = [im for im in images if im.get("grade")]
+    if graded:
+        def rank(im: dict[str, Any]) -> tuple:
+            return (
+                1 if im.get("subject") == 1 else 0,
+                1 if im.get("grade") == "a" or im.get("grade") == "A" else 0,
+                1 if im.get("pick") else 0,
+                1 if (prefer_landscape and landscape(im)) else 0,
+                float(im.get("score") or 0),
+            )
+
+        chosen = sorted(graded, key=rank, reverse=True)
+        # 같은 날 사진만 몰리지 않게 날짜마다 한 장씩 먼저
+        picked, days = [], set()
+        for im in chosen:
+            if im["date"] in days:
+                continue
+            picked.append(im)
+            days.add(im["date"])
+            if len(picked) == count:
+                break
+        for im in chosen:
+            if len(picked) == count:
+                break
+            if im not in picked:
+                picked.append(im)
+        return sorted(picked, key=lambda im: order[id(im)])
+
+    pool = [im for im in images if landscape(im)] if prefer_landscape else []
+    pool = pool or images
+    if count == 1:
+        # 기간의 3/4 쯤 — 아이가 자란 모습이면서 너무 끝은 아닌 자리
+        return [pool[min(len(pool) - 1, (len(pool) * 3) // 4)]]
+    step = len(pool) / count
+    picked = [pool[min(len(pool) - 1, int(step * i + step / 2))] for i in range(count)]
+    unique = []
+    for im in picked:
+        if im not in unique:
+            unique.append(im)
+    return sorted(unique, key=lambda im: order[id(im)])
 
 
 # ----------------------------------------------------------------------
 # 긴 글 나누기
 # ----------------------------------------------------------------------
-
-TITLE_LINES = 2         # 제목이 차지하는 줄 수(대략)
-DETAIL_LINES = 2        # 아래 정보 줄(식사·낮잠 등)이 차지하는 줄 수
 
 
 def fit_text(text: str, chars_per_line: int, lines: int) -> tuple[str, str]:
@@ -344,10 +552,10 @@ def _nice_cut(paragraph: str, cut: int) -> int:
 
 
 def split_note(
-    text: str, template: Template, *, has_title: bool = False, has_details: bool = False
+    text: str, box: Box, *, has_title: bool = False, has_details: bool = False
 ) -> list[str]:
-    """글을 [첫 쪽 글 타일, 이어지는 전면 쪽들] 로 나눈다."""
-    chars, lines = text_box(template)
+    """글을 [글 칸 하나, 이어지는 전면 쪽들] 로 나눈다."""
+    chars, lines = text_capacity(box)
     reserve = (TITLE_LINES if has_title else 0) + (DETAIL_LINES if has_details else 0)
     head, rest = fit_text(text, chars, max(1, lines - reserve))
 
@@ -361,56 +569,71 @@ def split_note(
     return chunks
 
 
-PAGE_ASPECT = 4 / 3        # 레퍼런스 포토북과 같은 가로 단면
+# ----------------------------------------------------------------------
+# 미리보기용 작은 사진
+# ----------------------------------------------------------------------
+
+THUMB_SIZE = 480
 
 
-def assign_to_slots(
-    template: Template, images: list[dict[str, Any]]
-) -> list[dict[str, Any]]:
-    """사진을 '비율이 가장 비슷한 칸'에 넣는다.
+def _make_thumbnails(
+    pages: list[dict[str, Any]],
+    media_dir: Path,
+    out_dir: Path,
+    *,
+    report: Callable[[str], None] | None = None,
+) -> dict[str, str]:
+    """모아보기용 작은 사진을 만든다. {rel: 'thumbs/…jpg'}
 
-    세로 사진을 가로로 긴 칸에 넣으면 위아래가 크게 잘린다. 칸마다 비율을
-    미리 재 두고, 세로 사진은 세로로 긴 칸에 가도록 짝을 지어 준다.
+    원본은 장당 수 MB 라서, 수백 장을 한 화면에 띄우면 브라우저가 버거워한다.
+    한 번 만든 것은 다시 만들지 않는다. (처음 한 번은 사진 1000장에 1분쯤)
     """
-    slots = list(template.slots)[: len(images)]
-    if not slots:
-        return []
+    try:
+        from PIL import Image, ImageOps
+    except ImportError:          # pragma: no cover - pillow 는 기본 의존성
+        return {}
 
-    slot_shapes = []
-    for slot in slots:
-        _, _, colspan, rowspan = template.rect(slot)
-        width = colspan / COLUMNS * PAGE_ASPECT
-        height = rowspan / ROWS
-        slot_shapes.append((slot, width / height if height else 1.0))
+    folder = out_dir / "thumbs"
+    todo: dict[str, tuple[Path, Path]] = {}
+    for page in pages:
+        for tile in page.get("tiles", []):
+            image = tile["image"]
+            rel = image.get("rel")
+            if not rel or image.get("video") or rel in todo:
+                continue
+            name = rel.replace("/", "_").rsplit(".", 1)[0] + ".jpg"
+            todo[rel] = (media_dir / rel, folder / name)
 
-    remaining = list(enumerate(images))
-    tiles: list[dict[str, Any]] = []
+    def stale(source: Path, target: Path) -> bool:
+        try:
+            return not target.is_file() or target.stat().st_mtime < source.stat().st_mtime
+        except OSError:
+            return True
 
-    # 칸을 세로로 긴 것부터 채우면서, 남은 사진 중 가장 어울리는 것을 고른다
-    for slot, slot_ratio in sorted(slot_shapes, key=lambda s: s[1]):
-        if not remaining:
-            break
-        best = min(
-            remaining,
-            key=lambda pair: abs(_ratio_of(pair[1]) - slot_ratio),
-        )
-        remaining.remove(best)
-        tiles.append({"slot": slot, "image": best[1], "order": best[0]})
+    pending = sum(1 for source, target in todo.values() if stale(source, target))
+    if report and pending > 50:
+        report(f"  모아보기용 작은 사진 {pending:,}장을 만듭니다 (처음 한 번만, 잠시 걸립니다)")
 
-    tiles.sort(key=lambda tile: tile["order"])
-    return [{"slot": t["slot"], "image": t["image"]} for t in tiles]
-
-
-def _ratio_of(image: dict[str, Any]) -> float:
-    width, height = image.get("w"), image.get("h")
-    if isinstance(width, int) and isinstance(height, int) and height:
-        return width / height
-    return 1.4      # 모르면 흔한 가로 사진으로 본다
-
-
-def _spreads(page_count: int) -> list[list[int]]:
-    """가로 단면 책이라 한 번에 한 쪽씩 본다."""
-    return [[i] for i in range(page_count)]
+    made: dict[str, str] = {}
+    done = 0
+    for rel, (source, target) in todo.items():
+        try:
+            if stale(source, target):
+                done += 1
+                if report and pending > 50 and done % 250 == 0:
+                    report(f"    {done:,} / {pending:,}")
+                folder.mkdir(parents=True, exist_ok=True)
+                with Image.open(source) as img:
+                    img.draft("RGB", (THUMB_SIZE, THUMB_SIZE))
+                    img = ImageOps.exif_transpose(img)
+                    img.thumbnail((THUMB_SIZE, THUMB_SIZE))
+                    if img.mode not in ("RGB", "L"):
+                        img = img.convert("RGB")
+                    img.save(target, "JPEG", quality=78)
+            made[rel] = f"thumbs/{target.name}"
+        except Exception:
+            continue
+    return made
 
 
 # ----------------------------------------------------------------------
@@ -495,8 +718,10 @@ def _write_index(out_dir: Path, data: dict[str, Any]) -> None:
     payload = json.dumps(data, ensure_ascii=False, separators=(",", ":"))
     # </script> 가 데이터 안에 있으면 태그가 깨지므로 escape
     payload = payload.replace("</", "<\\/")
-    html = INDEX_TEMPLATE.replace("__TITLE__", _escape(data["title"])).replace(
-        "__DATA__", payload
+    html = (
+        INDEX_TEMPLATE.replace("__TITLE__", _escape(data["title"]))
+        .replace("__THEME__", _escape(data.get("theme", DEFAULT_THEME)))
+        .replace("__DATA__", payload)
     )
     (out_dir / "index.html").write_text(html, encoding="utf-8")
 
@@ -511,7 +736,7 @@ def _escape(value: str) -> str:
 
 
 INDEX_TEMPLATE = """<!doctype html>
-<html lang="ko">
+<html lang="ko" data-theme="__THEME__">
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
@@ -529,7 +754,10 @@ INDEX_TEMPLATE = """<!doctype html>
       <label class="search">
         <input id="search-input" type="search" placeholder="본문 검색" autocomplete="off">
       </label>
-      <button class="icon-btn" id="btn-print" aria-label="인쇄 / PDF" title="인쇄 (p)">인쇄</button>
+      <button class="icon-btn" id="btn-overview" title="모아보기 (g)">모아보기</button>
+      <button class="icon-btn" id="btn-theme" title="책 색 바꾸기 (c)">색</button>
+      <button class="icon-btn wide-only" id="btn-full" title="전체 화면 (f)">전체화면</button>
+      <button class="icon-btn wide-only" id="btn-print" title="인쇄 (p)">인쇄</button>
     </div>
   </header>
 
@@ -542,21 +770,45 @@ INDEX_TEMPLATE = """<!doctype html>
   </aside>
 
   <main class="stage" id="stage">
-    <button class="nav prev" id="btn-prev" aria-label="이전 장">‹</button>
+    <button class="nav prev" id="btn-prev" aria-label="이전 쪽">‹</button>
     <div class="book" id="book"></div>
-    <button class="nav next" id="btn-next" aria-label="다음 장">›</button>
+    <button class="nav next" id="btn-next" aria-label="다음 쪽">›</button>
   </main>
 
   <footer class="bottombar">
+    <span class="where" id="where"></span>
     <input type="range" id="slider" min="0" value="0" step="1" aria-label="쪽 이동">
     <span class="pageno" id="pageno"></span>
   </footer>
 </div>
 
+<div class="overview" id="overview" hidden>
+  <div class="overview-head">
+    <strong>모아보기</strong>
+    <span class="overview-hint">쪽을 누르면 그 쪽으로 갑니다</span>
+    <button class="icon-btn" id="overview-close" aria-label="닫기">✕</button>
+  </div>
+  <div class="overview-grid" id="overview-grid"></div>
+</div>
+
+<div class="reader" id="reader" hidden>
+  <div class="reader-sheet">
+    <button class="icon-btn reader-close" id="reader-close" aria-label="닫기">✕</button>
+    <div id="reader-body"></div>
+  </div>
+</div>
+
 <div class="lightbox" id="lightbox" hidden>
   <button class="lightbox-close" id="lightbox-close" aria-label="닫기">✕</button>
-  <img id="lightbox-img" alt="">
+  <button class="lightbox-nav prev" id="lightbox-prev" aria-label="이전 사진">‹</button>
+  <figure class="lightbox-figure">
+    <img id="lightbox-img" alt="">
+    <figcaption id="lightbox-caption"></figcaption>
+  </figure>
+  <button class="lightbox-nav next" id="lightbox-next" aria-label="다음 사진">›</button>
 </div>
+
+<div class="toast" id="toast" hidden></div>
 
 <script type="application/json" id="kidscraw-data">__DATA__</script>
 <script src="book.js"></script>
