@@ -100,7 +100,7 @@ def lines_needed(text: str, chars_per_line: int) -> int:
 def ratio_of(width: object, height: object) -> float:
     if isinstance(width, (int, float)) and isinstance(height, (int, float)) and width > 0 and height > 0:
         # 너무 극단적인 비율(파노라마 등)은 배치를 망치므로 범위를 묶는다
-        return min(3.2, max(0.3, width / height))
+        return min(4.5, max(0.25, width / height))
     return UNKNOWN_RATIO
 
 

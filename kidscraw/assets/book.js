@@ -73,11 +73,11 @@
   }
 
   var toastTimer = null;
-  function toast(message) {
+  function toast(message, ms) {
     toastEl.textContent = message;
     toastEl.hidden = false;
     window.clearTimeout(toastTimer);
-    toastTimer = window.setTimeout(function () { toastEl.hidden = true; }, 1400);
+    toastTimer = window.setTimeout(function () { toastEl.hidden = true; }, ms || 1400);
   }
 
   // ---------------------------------------------------------------- 사진 목록 (크게 보기용)
@@ -171,8 +171,11 @@
         "</div>";
     } else if (page.text != null && page.textBox) {
       var fromTop = page.textBox.y > 0.01 ? " from-top" : "";
+      // 사진 없는 날의 짧은 글은 쪽 가운데에 조금 크게 — 빈 쪽처럼 보이지 않게
+      var quote = !(page.tiles || []).length && !page.continued && (page.text || "").length < 320
+        ? " quote" : "";
       html +=
-        '<div class="tile note' + fromTop + '" style="' + boxStyle(page.textBox) + '">' +
+        '<div class="tile note' + fromTop + quote + '" style="' + boxStyle(page.textBox) + '">' +
         (page.title && !page.continued ? '<h2 class="entry-title">' + highlight(page.title) + "</h2>" : "") +
         '<div class="entry-text">' + highlight(page.text || "") + "</div>" +
         renderDetails(page.details) +
@@ -680,4 +683,10 @@
 
   buildToc();
   render(0);
+
+  /* 폰을 세로로 들고 처음 열었을 때 한 번만 알려 준다 */
+  if (narrow.matches && window.innerHeight > window.innerWidth && !store("kidscraw:hinted")) {
+    store("kidscraw:hinted", "1");
+    toast("글을 누르면 크게 읽을 수 있어요 · 가로로 돌리면 사진이 더 커요", 3500);
+  }
 })();

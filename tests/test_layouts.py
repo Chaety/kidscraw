@@ -112,7 +112,7 @@ def test_unknown_sizes_fall_back_to_a_landscape_shape():
     assert ratio_of(0, 100) == pytest.approx(1.4)
     assert ratio_of(1600, 1200) == pytest.approx(4 / 3)
     # 파노라마처럼 극단적인 비율은 묶어 둔다
-    assert ratio_of(10000, 100) <= 3.2
+    assert ratio_of(10000, 100) <= 4.5
 
 
 def test_lines_needed_counts_paragraphs():

@@ -337,7 +337,10 @@ def build_pdf(
         start_page(color["paper"])
         draw_head(page)
         draw_tiles(page, spread_board)
-        if page.get("textBox") is not None and ("text" in page or carry):
+        if _is_quote(page):
+            # 사진 없는 날의 짧은 글은 쪽 가운데에 조금 크게 (웹 뷰어와 같게)
+            _draw_quote(canvas, page, _place(page["textBox"], spread_board), em, styles)
+        elif page.get("textBox") is not None and ("text" in page or carry):
             story = list(carry)
             if not page.get("continued"):
                 story = _note_story(page.get("title", ""), page.get("text", ""),
@@ -364,6 +367,43 @@ def build_pdf(
 
     canvas.save()
     return result
+
+
+def _is_quote(page: dict) -> bool:
+    return (
+        not page.get("tiles")
+        and not page.get("continued")
+        and len(page.get("text") or "") < 320
+    )
+
+
+def _draw_quote(canvas, page: dict, box, em: float, styles) -> None:
+    from reportlab.lib.enums import TA_CENTER
+    from reportlab.lib.styles import ParagraphStyle
+
+    title_style, body_style, detail_style = styles
+    center = {"alignment": TA_CENTER}
+    story = _note_story(
+        page.get("title", ""),
+        page.get("text", ""),
+        page.get("details") or {},
+        (
+            ParagraphStyle("q-title", parent=title_style, fontSize=em * 1.7, leading=em * 2.2, **center),
+            ParagraphStyle("q-body", parent=body_style, fontSize=em * 1.35, leading=em * 2.4, **center),
+            ParagraphStyle("q-detail", parent=detail_style, **center),
+        ),
+    )
+    x, y, w, h = box
+    inner_x, inner_w = x + w * 0.12, w * 0.76
+    heights = [f.wrapOn(canvas, inner_w, h)[1] + getattr(f, "spaceBefore", 0) for f in story]
+    total = sum(heights)
+    if total > h:          # 혹시 안 들어가면 평소처럼 위에서부터 흘린다
+        _flow_into(canvas, story, (x, y, w, h))
+        return
+    cursor = y + h / 2 + total / 2
+    for flowable, height in zip(story, heights):
+        cursor -= height
+        flowable.drawOn(canvas, inner_x, cursor)
 
 
 def _place(box: dict | None, board) -> tuple[float, float, float, float]:
@@ -440,7 +480,8 @@ def _draw_photo(canvas, image: dict, box, *, frame: bool = False) -> None:
         edge = max(1.2, min(draw_w, draw_h) * 0.012)
         canvas.setStrokeColorRGB(1, 1, 1)
         canvas.setLineWidth(edge)
-        canvas.rect(left + edge / 2, bottom + edge / 2, draw_w - edge, draw_h - edge, stroke=1, fill=0)
+        # 사진 가장자리 위에 걸쳐 그려야 안티앨리어싱 틈(가는 회색 줄)이 안 보인다
+        canvas.rect(left, bottom, draw_w, draw_h, stroke=1, fill=0)
 
 
 def _drawable_ratio(drawable: Any, image: dict) -> float:

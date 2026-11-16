@@ -33,7 +33,7 @@ from kidscraw.layouts import (
 )
 from kidscraw.models import clean_text, report_details
 from kidscraw.photos import keep as keep_photo
-from kidscraw.storage import Storage
+from kidscraw.storage import Storage, image_size
 
 ASSETS_DIR = Path(__file__).parent / "assets"
 
@@ -327,13 +327,17 @@ def _entry_images(
             continue
         is_video = item["media_type"] == "video"
         rel = str(item["path"]).replace("\\", "/")
+        width, height = item["width"], item["height"]
+        if not is_video and not (width and height):
+            # 예전에 받아 크기가 안 적힌 사진은 파일 머리만 읽어 잰다 (빠르다)
+            width, height = image_size(store.media_dir / rel)
         images.append(
             {
                 "rel": rel,
                 "path": store.media_dir / rel,
                 # 동영상은 크기를 모르니 가로 화면 비율로 자리를 잡는다
-                "w": item["width"] or (16 if is_video else None),
-                "h": item["height"] or (9 if is_video else None),
+                "w": width or (16 if is_video else None),
+                "h": height or (9 if is_video else None),
                 "video": is_video,
                 "date": row["date"],
                 "grade": _get(item, "grade"),

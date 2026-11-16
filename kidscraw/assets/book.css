@@ -329,6 +329,16 @@ button { font-family: inherit; }
   padding: 0.2em 0.5em 0;
 }
 .tile.note.from-top { padding-top: 0.6em; }
+/* 사진 없는 날의 짧은 글 — 쪽 가운데에 편지처럼 */
+.tile.note.quote { justify-content: center; align-items: center; text-align: center; padding: 0 12%; }
+.tile.note.quote .entry-text { flex: 0 0 auto; font-size: 1.35em; line-height: 1.8; color: var(--ink); }
+.tile.note.quote .entry-title { font-size: 1.7em; }
+.tile.note.quote .details { justify-content: center; border-top: none; }
+.tile.note.quote::before {
+  content: "";
+  width: 3em; height: 1px; background: var(--accent);
+  margin-bottom: 1.6em;
+}
 
 .entry-title {
   font-family: var(--serif);
@@ -597,7 +607,8 @@ button { font-family: inherit; }
 .toast {
   position: fixed; left: 50%; bottom: 64px; transform: translateX(-50%);
   background: rgba(20, 18, 16, 0.92); color: #f3ece4;
-  padding: 9px 16px; border-radius: 999px; font-size: 13px;
+  padding: 9px 16px; border-radius: 16px; font-size: 13px;
+  max-width: calc(100vw - 32px); text-align: center; line-height: 1.5;
   z-index: 60; pointer-events: none;
 }
 .toast[hidden] { display: none; }
