@@ -649,12 +649,18 @@ _EXIF_ORIENTATION_TAG = 274
 _QUARTER_TURN_ORIENTATIONS = {5, 6, 7, 8}
 
 
-def exif_rotates_quarter_turn(img: object) -> bool:
-    """이 사진이 90도(또는 270도) 돌려서 보여야 하는지."""
+def exif_orientation(img: object) -> int | None:
+    """EXIF 방향 표시 (1 = 그대로, 3 = 180도, 6·8 = 90도 등). 없으면 None."""
     try:
         exif = img.getexif()  # type: ignore[attr-defined]
     except Exception:
-        return False
+        return None
     if not exif:
-        return False
-    return exif.get(_EXIF_ORIENTATION_TAG) in _QUARTER_TURN_ORIENTATIONS
+        return None
+    value = exif.get(_EXIF_ORIENTATION_TAG)
+    return value if isinstance(value, int) else None
+
+
+def exif_rotates_quarter_turn(img: object) -> bool:
+    """이 사진이 90도(또는 270도) 돌려서 보여야 하는지."""
+    return exif_orientation(img) in _QUARTER_TURN_ORIENTATIONS
