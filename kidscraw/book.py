@@ -82,6 +82,7 @@ class BuildResult:
     videos: int = 0
     left_out: int = 0          # 등급 때문에 빼 둔 사진
     missing_media: int = 0
+    duplicates: int = 0        # 같은 글이 또 있어 한 번만 실은 것
     warnings: list[str] = field(default_factory=list)
 
 
@@ -142,11 +143,15 @@ def plan_book(
     all_images: list[dict[str, Any]] = []
     current_year = ""
 
+    seen_notes: dict[str, list[tuple[str, set[str]]]] = {}
     for row in rows:
         images = _entry_images(
             store, row, result, videos=videos, grades=grades,
             best_only=best_only, subject_only=subject_only,
         )
+        if _is_repeat(row, images, seen_notes):
+            result.duplicates += 1
+            continue
         entry_pages = _entry_pages(row, images, flip=result.entries % 2 == 1)
         if not entry_pages:
             continue
@@ -277,7 +282,7 @@ def build_book(
             seen.add(id(image))
             rel = image.pop("rel")
             image.pop("path", None)
-            for key in ("grade", "score", "pick", "subject"):
+            for key in ("grade", "score", "pick", "subject", "sha"):
                 image.pop(key, None)
             image["src"] = f"{media_root}/{rel}"
             if rel in thumbs:
@@ -333,9 +338,13 @@ def _entry_images(
         is_video = item["media_type"] == "video"
         rel = str(item["path"]).replace("\\", "/")
         width, height = item["width"], item["height"]
-        if not is_video and not (width and height):
-            # 예전에 받아 크기가 안 적힌 사진은 파일 머리만 읽어 잰다 (빠르다)
-            width, height = image_size(store.media_dir / rel)
+        if not is_video:
+            # 크기는 **책을 만들 때 파일에서 다시 잰다** (파일 머리만 읽어서 빠르다).
+            # 예전 버전이 받은 사진은 폰의 회전 표시를 무시한 크기가 DB 에 적혀 있어,
+            # 세로 사진에 가로로 긴 칸이 잡히고 사진이 그 안에 작게 떠 버렸다.
+            measured = image_size(store.media_dir / rel)
+            if measured[0] and measured[1]:
+                width, height = measured
         images.append(
             {
                 "rel": rel,
@@ -345,6 +354,7 @@ def _entry_images(
                 "h": height or (9 if is_video else None),
                 "video": is_video,
                 "date": row["date"],
+                "sha": _get(item, "sha256"),
                 "grade": _get(item, "grade"),
                 "score": _get(item, "score"),
                 "pick": _get(item, "pick"),
@@ -352,6 +362,40 @@ def _entry_images(
             }
         )
     return images
+
+
+REPEAT_DAYS = 3          # 이 안에 같은 글이 또 나오면 같은 글로 본다
+REPEAT_MIN_CHARS = 20    # '감사합니다' 같은 짧은 글은 날마다 같을 수 있어 빼고 본다
+
+
+def _is_repeat(
+    row: Any, images: list[dict[str, Any]], seen: dict[str, list[tuple[str, set[str]]]]
+) -> bool:
+    """같은 글이 책에 두 번 실리지 않게 한다.
+
+    키즈노트에서 같은 글이 두 번 넘어오는 경우가 있다(같은 내용이 다른 번호로).
+    글이 똑같고, 며칠 안이고, 새 사진도 없으면 이미 실은 것으로 본다.
+    사진이 하나라도 새로 있으면 다른 글로 보고 그대로 싣는다.
+    """
+    key = " ".join(clean_text(row["content"] or "").split())
+    if len(key) < REPEAT_MIN_CHARS:
+        return False
+    shas = {im["sha"] for im in images if im.get("sha")}
+    date = row["date"] or ""
+    for earlier_date, earlier_shas in seen.get(key, []):
+        if _days_apart(date, earlier_date) <= REPEAT_DAYS and shas <= earlier_shas:
+            return True
+    seen.setdefault(key, []).append((date, shas))
+    return False
+
+
+def _days_apart(a: str, b: str) -> int:
+    from datetime import date as date_cls
+
+    try:
+        return abs((date_cls.fromisoformat(a[:10]) - date_cls.fromisoformat(b[:10])).days)
+    except ValueError:
+        return 0 if a == b else 10_000
 
 
 def _get(row: Any, key: str) -> Any:
@@ -380,6 +424,7 @@ def _entry_pages(row: Any, images: list[dict[str, Any]], *, flip: bool = False) 
         "uid": row["uid"],
         "title": row["title"] or "",
         "author": row["author"] or "",
+        "byline": byline(row["author"] or ""),
         "className": row["class_name"] or "",
     }
 
@@ -639,6 +684,24 @@ def _make_thumbnails(
 # ----------------------------------------------------------------------
 # 라벨
 # ----------------------------------------------------------------------
+
+
+# 이미 누구인지 드러나는 이름에는 '선생님'을 붙이지 않는다
+# ('채유담 엄마 선생님', '보늬반 교사 선생님' 이 되지 않게)
+ROLE_WORDS = (
+    "선생님", "교사", "원장", "원감", "주임", "엄마", "아빠", "어머니", "아버지", "부모",
+    "보호자", "할머니", "할아버지", "이모", "고모", "삼촌",
+)
+
+
+def byline(author: str) -> str:
+    """쪽 아래에 적을 글쓴이."""
+    author = author.strip()
+    if not author:
+        return ""
+    if any(word in author for word in ROLE_WORDS):
+        return author
+    return f"{author} 선생님"
 
 
 def date_label(date: str) -> str:

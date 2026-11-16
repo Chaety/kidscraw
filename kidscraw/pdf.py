@@ -309,8 +309,8 @@ def build_pdf(
     def draw_foot(page: dict) -> None:
         canvas.setFillColor(color["soft"])
         canvas.setFont(regular, page_w * 0.0095)
-        if page.get("author"):
-            canvas.drawString(pad_side, pad_bottom, f"{page['author']} 선생님")
+        if page.get("byline"):
+            canvas.drawString(pad_side, pad_bottom, page["byline"])
         canvas.drawRightString(page_w - pad_side, pad_bottom, str(result.pages))
 
     pages = plan.pages
