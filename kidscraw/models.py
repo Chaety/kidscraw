@@ -138,7 +138,7 @@ def report_details(raw: dict[str, Any]) -> dict[str, str]:
     out: dict[str, str] = {}
     weather = _as_text(raw.get("weather"))
     if weather:
-        out["날씨"] = weather
+        out["날씨"] = weather_label(weather)
 
     sleeping = raw.get("sleeping_hours") or raw.get("sleeping")
     text = _summarize_periods(sleeping)
@@ -161,6 +161,40 @@ def report_details(raw: dict[str, Any]) -> dict[str, str]:
         out["투약"] = text
 
     return out
+
+
+# 키즈노트는 날씨를 영어 코드로 준다 (sunny, mostly_cloudy ...)
+WEATHER_LABELS = {
+    "sunny": "맑음",
+    "clear": "맑음",
+    "partly_cloudy": "구름 조금",
+    "mostly_cloudy": "구름 많음",
+    "cloudy": "흐림",
+    "overcast": "흐림",
+    "rain": "비",
+    "rainy": "비",
+    "shower": "소나기",
+    "showers": "소나기",
+    "snow": "눈",
+    "snowy": "눈",
+    "sleet": "진눈깨비",
+    "fog": "안개",
+    "foggy": "안개",
+    "dust": "황사",
+    "yellow_dust": "황사",
+    "fine_dust": "미세먼지",
+    "windy": "바람",
+    "thunder": "천둥번개",
+    "thunderstorm": "천둥번개",
+    "hot": "더움",
+    "cold": "추움",
+}
+
+
+def weather_label(value: str) -> str:
+    """날씨 코드를 한국어로. 모르는 코드는 밑줄만 띄어 그대로 둔다."""
+    key = value.strip().lower().replace("-", "_").replace(" ", "_")
+    return WEATHER_LABELS.get(key, value.replace("_", " "))
 
 
 # ----------------------------------------------------------------------

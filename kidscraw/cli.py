@@ -222,6 +222,8 @@ def cmd_book(args: argparse.Namespace, cfg: Config) -> int:
     print(f"  글 {result.entries}편 · 사진 {result.photos}장{videos} · 총 {result.pages}쪽")
     if result.left_out:
         print(f"  등급에 따라 뺀 사진 {result.left_out}장")
+    if result.duplicates:
+        print(f"  같은 글이 두 번 있어 한 번만 실은 것 {result.duplicates}편")
     if result.missing_media:
         print(f"  아직 못 받은 사진 {result.missing_media}장 → `kidscraw sync` 로 마저 받으세요")
     if args.open:

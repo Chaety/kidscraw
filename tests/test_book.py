@@ -114,8 +114,16 @@ def test_photo_boxes_follow_the_photo_shape(populated_store: Storage, tmp_path: 
     """칸을 사진 비율대로 잡으므로 세로 사진은 세로로 긴 칸에 앉는다 (잘리지 않음)."""
     from kidscraw.layouts import BOARD_ASPECT
 
-    _set_size(populated_store, "reports:1000", 0, 1600, 900)
-    _set_size(populated_store, "reports:1000", 1, 900, 1600)
+    from PIL import Image
+
+    # 크기는 책을 만들 때 파일에서 잰다 — 진짜 가로·세로 사진을 넣어 둔다
+    for idx, size in ((0, (160, 90)), (1, (90, 160))):
+        row = populated_store.conn.execute(
+            "SELECT path FROM media WHERE entry_uid = 'reports:1000' AND idx = ?", (idx,)
+        ).fetchone()
+        Image.new("RGB", size, (120, 160, 200)).save(
+            populated_store.media_dir / row["path"], format="JPEG"
+        )
     data = _payload(
         build_book(populated_store, tmp_path / "book").output.read_text(encoding="utf-8")
     )
@@ -399,3 +407,82 @@ def test_text_breaks_at_a_sentence_not_mid_word():
     assert head.endswith("."), f"문장 끝이 아닌 곳에서 끊겼습니다: {head!r}"
     assert rest.startswith("도토리")
     assert _words(head) + _words(rest) == _words(text)
+
+
+# ----------------------------------------------------------------------
+# 실제 책에서 나온 문제들
+# ----------------------------------------------------------------------
+
+
+def test_sizes_are_measured_from_the_file_not_trusted_from_the_db(
+    populated_store: Storage, tmp_path: Path
+):
+    """예전 버전이 회전 표시를 무시하고 적은 크기 때문에, 세로 사진에 가로 칸이 잡히던 문제."""
+    from PIL import Image
+
+    from kidscraw.layouts import BOARD_ASPECT
+
+    row = populated_store.conn.execute(
+        "SELECT path FROM media WHERE entry_uid = 'reports:1000' AND idx = 0"
+    ).fetchone()
+    # 픽셀은 가로(400x300)로 눕혀 저장하고 '90도 돌려 보여 줘'(방향 6)를 붙인 폰 사진
+    picture = Image.new("RGB", (400, 300), (200, 100, 80))
+    exif = picture.getexif()
+    exif[0x0112] = 6
+    picture.save(populated_store.media_dir / row["path"], format="JPEG", exif=exif)
+    # DB 에는 눕힌 크기가 잘못 적혀 있다
+    _set_size(populated_store, "reports:1000", 0, 400, 300)
+
+    data = _payload(
+        build_book(populated_store, tmp_path / "book").output.read_text(encoding="utf-8")
+    )
+    first = next(p for p in data["pages"] if p.get("uid") == "reports:1000")
+    box = first["tiles"][0]["box"]
+    assert box["w"] * BOARD_ASPECT / box["h"] == pytest.approx(300 / 400, rel=1e-3)
+
+
+def test_the_same_note_is_printed_once(populated_store: Storage, tmp_path: Path):
+    """키즈노트에서 같은 글이 번호만 달리 두 번 넘어와도 책에는 한 번만."""
+    from kidscraw.models import normalize_entry
+
+    message = "선생님, 안녕하세요? 유담이가 토요일에 장염 진단을 받았어요. 오늘은 가정에서 지켜보려합니다."
+    for entry_id in (7001, 7002):
+        populated_store.upsert_entry(
+            normalize_entry(
+                "reports", "777",
+                {"id": entry_id, "date_written": "2025-03-04", "content": message,
+                 "author": {"name": "유담 엄마"}},
+            )
+        )
+    populated_store.conn.commit()
+
+    result = build_book(populated_store, tmp_path / "book")
+    data = _payload(result.output.read_text(encoding="utf-8"))
+    notes = [p for p in data["pages"] if (p.get("text") or "").startswith("선생님, 안녕하세요?")]
+    assert len(notes) == 1
+    assert result.duplicates == 1
+
+
+def test_same_words_with_new_photos_are_kept(populated_store: Storage, tmp_path: Path):
+    """글이 같아도 새 사진이 있으면 다른 날의 기록이다."""
+    populated_store.conn.execute(
+        "UPDATE entries SET content = ? WHERE uid IN ('reports:1000', 'reports:1001')",
+        ("오늘도 친구들과 즐겁게 놀이했어요. 사진 함께 보내드립니다.",),
+    )
+    populated_store.conn.execute(
+        "UPDATE entries SET date = '2024-11-21' WHERE uid = 'reports:1001'"
+    )
+    populated_store.conn.commit()
+    result = build_book(populated_store, tmp_path / "book")
+    assert result.duplicates == 0
+    assert result.entries == 5
+
+
+def test_byline_does_not_call_parents_teacher():
+    from kidscraw.book import byline
+
+    assert byline("김민지") == "김민지 선생님"
+    assert byline("채유담 엄마") == "채유담 엄마"
+    assert byline("보늬1.2반 교사") == "보늬1.2반 교사"
+    assert byline("박선생님") == "박선생님"
+    assert byline("") == ""

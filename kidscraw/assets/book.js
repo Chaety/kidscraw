@@ -107,7 +107,7 @@
   }
 
   function pageFoot(page) {
-    var left = page.author ? esc(page.author) + " 선생님" : "";
+    var left = esc(page.byline || "");
     var right = page.n != null ? page.n + 1 : "";
     return (
       '<div class="page-foot"><span>' + left + "</span><span>" + right + "</span></div>"
@@ -441,7 +441,7 @@
       (head.title ? '<p class="reader-title">' + esc(head.title) + "</p>" : "") +
       '<div class="reader-text">' + highlight(text.join("\n")) + "</div>" +
       renderDetails(head.details) +
-      (head.author ? '<p class="details">' + esc(head.author) + " 선생님</p>" : "");
+      (head.byline ? '<p class="details">' + esc(head.byline) + "</p>" : "");
     readerEl.hidden = false;
   }
 

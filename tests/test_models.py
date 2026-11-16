@@ -91,3 +91,14 @@ def test_normalize_child():
     assert (child.id, child.name) == ("42", "하늘")
     assert child.center_name == "행복어린이집"
     assert child.class_name == "별님반"
+
+
+def test_weather_codes_are_korean():
+    from kidscraw.models import report_details, weather_label
+
+    assert weather_label("sunny") == "맑음"
+    assert weather_label("mostly_cloudy") == "구름 많음"
+    assert weather_label("overcast") == "흐림"
+    assert weather_label("맑음") == "맑음"
+    assert weather_label("strange_code") == "strange code"
+    assert report_details({"weather": "partly_cloudy"})["날씨"] == "구름 조금"
