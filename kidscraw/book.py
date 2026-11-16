@@ -775,6 +775,15 @@ def _write_assets(out_dir: Path) -> None:
         source = ASSETS_DIR / name
         if source.is_file():
             shutil.copyfile(source, out_dir / name)
+    # 글꼴 (Pretendard). 크니까 이미 같은 것이 있으면 다시 복사하지 않는다.
+    fonts = ASSETS_DIR / "fonts"
+    if fonts.is_dir():
+        target = out_dir / "fonts"
+        target.mkdir(exist_ok=True)
+        for source in fonts.iterdir():
+            dest = target / source.name
+            if not dest.is_file() or dest.stat().st_size != source.stat().st_size:
+                shutil.copyfile(source, dest)
 
 
 def _write_index(out_dir: Path, data: dict[str, Any]) -> None:

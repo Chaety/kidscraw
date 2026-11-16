@@ -83,3 +83,23 @@ def test_pdf_follows_the_same_plan_as_the_book(populated_store: Storage, tmp_pat
     plan = plan_book(populated_store, videos=False)
     result = build_pdf(populated_store, tmp_path / "same.pdf", report=lambda _: None)
     assert result.pages == len(plan.pages)
+
+
+def test_pdf_uses_the_bundled_pretendard_by_default():
+    from reportlab.pdfbase import pdfmetrics
+
+    regular, bold = register_fonts()
+    assert pdfmetrics.getFont(regular).face.name == b"Pretendard-Regular"
+    assert pdfmetrics.getFont(bold).face.name == b"Pretendard-Bold"
+
+
+def test_note_paragraphs_are_separate_with_a_gap():
+    """빈 줄로 나뉜 문단은 문단마다 따로, 그 사이는 반 줄쯤 띄운다 (빈 줄 통째 X)."""
+    from reportlab.lib.styles import ParagraphStyle
+
+    from kidscraw.pdf import _note_story, _space
+
+    styles = tuple(ParagraphStyle(name, fontSize=10, leading=17, spaceAfter=6) for name in "abc")
+    story = _note_story("", "첫 문단\n둘째 줄\n\n둘째 문단\n\n\n셋째 문단", {}, styles)
+    assert len(story) == 3
+    assert _space(story[0], "After") == 6

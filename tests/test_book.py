@@ -486,3 +486,13 @@ def test_byline_does_not_call_parents_teacher():
     assert byline("보늬1.2반 교사") == "보늬1.2반 교사"
     assert byline("박선생님") == "박선생님"
     assert byline("") == ""
+
+
+def test_book_ships_its_own_font(populated_store: Storage, tmp_path: Path):
+    """PC 에 Pretendard 가 없어도 같은 글꼴로 보이게 책 폴더에 넣어 둔다."""
+    out = tmp_path / "book"
+    build_book(populated_store, out)
+    assert (out / "fonts" / "Pretendard-Regular.ttf").stat().st_size > 1_000_000
+    assert (out / "fonts" / "Pretendard-Bold.ttf").is_file()
+    assert (out / "fonts" / "LICENSE-Pretendard.txt").is_file()
+    assert 'url("fonts/Pretendard-Regular.ttf")' in (out / "book.css").read_text(encoding="utf-8")

@@ -50,6 +50,15 @@
     });
   }
 
+  /* 글을 문단(<p>)으로. 빈 줄로 나뉜 곳이 문단 경계다 */
+  function paragraphs(text) {
+    var parts = String(text || "").split(/\n\s*\n+/);
+    return parts
+      .filter(function (part) { return part.trim(); })
+      .map(function (part) { return "<p>" + highlight(part.replace(/^\n+|\n+$/g, "")) + "</p>"; })
+      .join("");
+  }
+
   function pct(value) {
     return (value * 100).toFixed(3) + "%";
   }
@@ -179,7 +188,7 @@
       html +=
         '<div class="tile note' + fromTop + quote + '" style="' + boxStyle(page.textBox) + '">' +
         (page.title && !page.continued ? '<h2 class="entry-title">' + highlight(page.title) + "</h2>" : "") +
-        '<div class="entry-text">' + highlight(page.text || "") + "</div>" +
+        '<div class="entry-text">' + paragraphs(page.text) + "</div>" +
         renderDetails(page.details) +
         "</div>";
     }
@@ -439,7 +448,7 @@
     readerBody.innerHTML =
       '<p class="reader-date">' + esc(head.dateLabel || "") + "</p>" +
       (head.title ? '<p class="reader-title">' + esc(head.title) + "</p>" : "") +
-      '<div class="reader-text">' + highlight(text.join("\n")) + "</div>" +
+      '<div class="reader-text">' + paragraphs(text.join("\n\n")) + "</div>" +
       renderDetails(head.details) +
       (head.byline ? '<p class="details">' + esc(head.byline) + "</p>" : "");
     readerEl.hidden = false;
