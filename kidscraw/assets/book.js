@@ -83,11 +83,12 @@
   // ---------------------------------------------------------------- 사진 목록 (크게 보기용)
 
   var gallery = [];
+  var gallerySpot = {};      // src → 몇 번째 사진 (표지·속표지 사진도 같은 자리를 가리킨다)
   pages.forEach(function (page) {
     (page.tiles || []).forEach(function (tile) {
       var image = tile.image;
-      if (page.type !== "spread" || image.video || image._g != null) return;
-      image._g = gallery.length;
+      if (page.type !== "spread" || image.video || gallerySpot[image.src] != null) return;
+      gallerySpot[image.src] = gallery.length;
       gallery.push({ src: image.src, date: page.dateLabel || "", page: page.n });
     });
   });
@@ -143,7 +144,8 @@
       } else {
         var src = mini && image.thumb ? image.thumb : image.src;
         html +=
-          '<figure class="tile photo" ' + style + ' data-g="' + (image._g == null ? "" : image._g) + '">' +
+          '<figure class="tile photo" ' + style + ' data-g="' +
+          (gallerySpot[image.src] == null ? "" : gallerySpot[image.src]) + '">' +
           '<img loading="lazy" decoding="async" src="' + esc(src) + '" alt="' +
           esc(page.dateLabel || "사진") + '"></figure>';
       }
@@ -480,17 +482,19 @@
 
   // ---------------------------------------------------------------- 테마 · 전체화면
 
-  function applyTheme(name, announce) {
+  function applyTheme(name) {
     if (themes.indexOf(name) === -1) name = DATA.theme || themes[0];
     document.documentElement.setAttribute("data-theme", name);
-    store("kidscraw:theme", name);
-    if (announce) toast("책 색: " + (DATA.themes[name] || name));
   }
 
+  /* 직접 고른 색만 기억한다. (처음 열 때 기억해 버리면, 나중에 설정의 theme 를
+     바꿔 책을 다시 만들어도 예전 색으로 열린다) */
   function cycleTheme() {
     var now = document.documentElement.getAttribute("data-theme");
     var next = themes[(themes.indexOf(now) + 1) % themes.length];
-    applyTheme(next, true);
+    applyTheme(next);
+    store("kidscraw:theme", next);
+    toast("책 색: " + (DATA.themes[next] || next));
   }
 
   function toggleFullscreen() {
@@ -679,7 +683,7 @@
   });
   var saved = parseInt(store("kidscraw:view:" + DATA.title) || "0", 10);
   if (!isNaN(saved)) current = clamp(saved);
-  applyTheme(store("kidscraw:theme") || DATA.theme, false);
+  applyTheme(store("kidscraw:theme") || DATA.theme);
 
   buildToc();
   render(0);

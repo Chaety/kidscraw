@@ -17,7 +17,7 @@ import json
 import shutil
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Any
+from typing import Any, Callable
 
 from kidscraw.layouts import (
     DETAIL_LINES,
@@ -248,6 +248,7 @@ def build_book(
     subject_only: bool = False,
     theme: str = DEFAULT_THEME,
     thumbnails: bool = True,
+    report: Callable[[str], None] | None = None,
 ) -> BuildResult:
     out_dir = Path(out_dir)
     out_dir.mkdir(parents=True, exist_ok=True)
@@ -261,7 +262,11 @@ def build_book(
     result = plan.result
 
     media_root = _relative_media_root(out_dir, store.media_dir)
-    thumbs = _make_thumbnails(plan.pages, store.media_dir, out_dir) if thumbnails else {}
+    thumbs = (
+        _make_thumbnails(plan.pages, store.media_dir, out_dir, report=report)
+        if thumbnails
+        else {}
+    )
 
     seen: set[int] = set()
     for page in plan.pages:
@@ -572,12 +577,16 @@ THUMB_SIZE = 480
 
 
 def _make_thumbnails(
-    pages: list[dict[str, Any]], media_dir: Path, out_dir: Path
+    pages: list[dict[str, Any]],
+    media_dir: Path,
+    out_dir: Path,
+    *,
+    report: Callable[[str], None] | None = None,
 ) -> dict[str, str]:
-    """모아보기·표지 미리보기용 작은 사진을 만든다. {rel: 'thumbs/…jpg'}
+    """모아보기용 작은 사진을 만든다. {rel: 'thumbs/…jpg'}
 
     원본은 장당 수 MB 라서, 수백 장을 한 화면에 띄우면 브라우저가 버거워한다.
-    한 번 만든 것은 다시 만들지 않는다.
+    한 번 만든 것은 다시 만들지 않는다. (처음 한 번은 사진 1000장에 1분쯤)
     """
     try:
         from PIL import Image, ImageOps
@@ -585,29 +594,45 @@ def _make_thumbnails(
         return {}
 
     folder = out_dir / "thumbs"
-    made: dict[str, str] = {}
+    todo: dict[str, tuple[Path, Path]] = {}
     for page in pages:
         for tile in page.get("tiles", []):
             image = tile["image"]
             rel = image.get("rel")
-            if not rel or image.get("video") or rel in made:
+            if not rel or image.get("video") or rel in todo:
                 continue
             name = rel.replace("/", "_").rsplit(".", 1)[0] + ".jpg"
-            target = folder / name
-            source = media_dir / rel
-            try:
-                if not target.is_file() or target.stat().st_mtime < source.stat().st_mtime:
-                    folder.mkdir(parents=True, exist_ok=True)
-                    with Image.open(source) as img:
-                        img.draft("RGB", (THUMB_SIZE, THUMB_SIZE))
-                        img = ImageOps.exif_transpose(img)
-                        img.thumbnail((THUMB_SIZE, THUMB_SIZE))
-                        if img.mode not in ("RGB", "L"):
-                            img = img.convert("RGB")
-                        img.save(target, "JPEG", quality=78)
-                made[rel] = f"thumbs/{name}"
-            except Exception:
-                continue
+            todo[rel] = (media_dir / rel, folder / name)
+
+    def stale(source: Path, target: Path) -> bool:
+        try:
+            return not target.is_file() or target.stat().st_mtime < source.stat().st_mtime
+        except OSError:
+            return True
+
+    pending = sum(1 for source, target in todo.values() if stale(source, target))
+    if report and pending > 50:
+        report(f"  모아보기용 작은 사진 {pending:,}장을 만듭니다 (처음 한 번만, 잠시 걸립니다)")
+
+    made: dict[str, str] = {}
+    done = 0
+    for rel, (source, target) in todo.items():
+        try:
+            if stale(source, target):
+                done += 1
+                if report and pending > 50 and done % 250 == 0:
+                    report(f"    {done:,} / {pending:,}")
+                folder.mkdir(parents=True, exist_ok=True)
+                with Image.open(source) as img:
+                    img.draft("RGB", (THUMB_SIZE, THUMB_SIZE))
+                    img = ImageOps.exif_transpose(img)
+                    img.thumbnail((THUMB_SIZE, THUMB_SIZE))
+                    if img.mode not in ("RGB", "L"):
+                        img = img.convert("RGB")
+                    img.save(target, "JPEG", quality=78)
+            made[rel] = f"thumbs/{target.name}"
+        except Exception:
+            continue
     return made
 
 
