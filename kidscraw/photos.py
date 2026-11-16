@@ -24,6 +24,8 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Iterable, Sequence
 
+from kidscraw.storage import exif_rotates_quarter_turn
+
 # 얼마나 닮아야 '같은 장면'으로 볼지. 64비트 중 다른 비트 수.
 SIMILAR_DISTANCE = 12
 
@@ -79,17 +81,21 @@ def measure(
     subject_box 는 그중 '우리 아이' 얼굴이다. 있으면 그 얼굴을 기준으로 잰다.
     """
     try:
-        from PIL import Image, ImageFilter, ImageStat
+        from PIL import Image, ImageFilter, ImageOps, ImageStat
     except ImportError:      # pragma: no cover - PIL 없이 쓰는 경우
         return Measure()
 
     try:
         with Image.open(path) as img:
             width, height = img.size
+            if exif_rotates_quarter_turn(img):
+                width, height = height, width
             # JPEG 은 디코딩 단계에서 줄여 읽을 수 있다. 수천 장을 재야 하므로
             # 이 한 줄이 속도를 크게 좌우한다.
             img.draft("L", (512, 512))
-            gray = img.convert("L")
+            # 사진을 **바로 세워서** 잰다. 얼굴 자리(faces.py, opencv)는 바로 세운
+            # 사진 기준이라, 눕힌 채로 재면 얼굴이 아닌 엉뚱한 곳의 선명도를 잰다.
+            gray = ImageOps.exif_transpose(img).convert("L")
 
         result = Measure(width=width, height=height, ok=True)
         result.phash = dhash(gray)

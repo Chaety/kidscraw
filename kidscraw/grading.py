@@ -502,13 +502,14 @@ def _face_thumb(store: Storage, row: Any, size: int = 96) -> str:
     import io
 
     try:
-        from PIL import Image
+        from PIL import Image, ImageOps
     except ImportError:      # pragma: no cover - PIL 은 기본 의존성
         return ""
 
     try:
         with Image.open(store.media_dir / row["path"]) as image:
-            image = image.convert("RGB")
+            # 얼굴 자리는 바로 세운 사진 기준이다 (opencv 가 EXIF 방향을 따른다)
+            image = ImageOps.exif_transpose(image).convert("RGB")
             margin = int(max(row["w"], row["h"]) * 0.3)
             box = (
                 max(0, row["x"] - margin),

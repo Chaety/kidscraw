@@ -569,7 +569,9 @@ def _upright(path: Path) -> Any:
 
     reportlab 은 EXIF Orientation 을 보지 않고 픽셀을 그대로 그린다. 폰으로 찍은
     세로 사진은 픽셀이 가로로 저장돼 있어서, 그냥 그리면 눕혀서 나온다.
-    회전이 필요한 사진만 PIL 로 돌려서 넘기고, 나머지는 경로를 그대로 준다
+    폰을 거꾸로 들고 찍으면 '180도 돌려서 보여 줘'(방향 3)가 붙는데, 이것도
+    돌리지 않으면 위아래가 뒤집혀 나온다. 그래서 90도만이 아니라 **방향 표시가
+    있는 사진은 전부** PIL 로 바로 세워 넘기고, 나머지는 경로를 그대로 준다
     (파일 경로를 주면 reportlab 이 더 빠르게 처리한다).
     """
     try:
@@ -580,10 +582,9 @@ def _upright(path: Path) -> Any:
 
     try:
         with Image.open(path) as img:
-            from kidscraw.storage import exif_rotates_quarter_turn
+            from kidscraw.storage import exif_orientation
 
-            needs_rotation = exif_rotates_quarter_turn(img)
-            if not needs_rotation:
+            if exif_orientation(img) in (None, 1):
                 return str(path)
             upright = ImageOps.exif_transpose(img)
             if upright.mode not in ("RGB", "L"):
