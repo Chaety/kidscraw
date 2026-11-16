@@ -224,6 +224,12 @@ def cmd_book(args: argparse.Namespace, cfg: Config) -> int:
         print(f"  등급에 따라 뺀 사진 {result.left_out}장")
     if result.duplicates:
         print(f"  같은 글이 두 번 있어 한 번만 실은 것 {result.duplicates}편")
+    if result.dropped_chars:
+        top = ", ".join(
+            f"U+{ord(ch):04X} ×{count}" for ch, count in result.dropped_chars.most_common(6)
+        )
+        total = sum(result.dropped_chars.values())
+        print(f"  어떤 글꼴로도 그릴 수 없는 글자 {total}개를 뺐습니다 ({top})")
     if result.missing_media:
         print(f"  아직 못 받은 사진 {result.missing_media}장 → `kidscraw sync` 로 마저 받으세요")
     if args.open:

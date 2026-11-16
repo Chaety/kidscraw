@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import html as html_module
 import re
+import unicodedata
 from dataclasses import dataclass, field
 from typing import Any
 
@@ -208,11 +209,39 @@ _TAG_RE = re.compile(r"<[^>]+>")
 _MULTI_BLANK_RE = re.compile(r"\n{3,}")
 
 
+# 어떤 글꼴로도 그릴 수 없는 글자: 사용자 정의 영역(Co), 아직 정해지지 않은
+# 번호(Cn), 짝 잃은 서로게이트(Cs). 이런 글자는 브라우저·PDF 가 '글자 없음'
+# 표시(Pretendard 에서는 가로줄 몇 개 ≣)를 그려 버린다.
+_UNPRINTABLE = {"Co", "Cn", "Cs"}
+
+
+def _repair_surrogates(text: str) -> str:
+    """이모지가 반쪽 둘(서로게이트 짝)로 쪼개져 오면 다시 한 글자로 붙인다."""
+    if not any("\ud800" <= ch <= "\udfff" for ch in text):
+        return text
+    try:
+        return text.encode("utf-16", "surrogatepass").decode("utf-16")
+    except UnicodeError:
+        return text
+
+
+def unprintable_chars(value: str) -> list[str]:
+    """그릴 수 없어서 빼게 될 글자들 (진단·안내용)."""
+    text = _repair_surrogates(value or "")
+    return [ch for ch in text if unicodedata.category(ch) in _UNPRINTABLE]
+
+
+def strip_unprintable(value: str) -> str:
+    text = _repair_surrogates(value or "")
+    return "".join(ch for ch in text if unicodedata.category(ch) not in _UNPRINTABLE)
+
+
 def clean_text(value: str) -> str:
     """알림장 본문에서 HTML 흔적을 걷어내되 줄바꿈은 살린다."""
     if not value:
         return ""
-    text = value.replace("\r\n", "\n").replace("\r", "\n")
+    text = strip_unprintable(value)
+    text = text.replace("\r\n", "\n").replace("\r", "\n")
     if "<" in text:
         text = _BR_RE.sub("\n", text)
         text = _PARA_END_RE.sub("\n\n", text)

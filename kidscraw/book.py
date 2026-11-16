@@ -15,6 +15,7 @@ from __future__ import annotations
 
 import json
 import shutil
+from collections import Counter
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Callable
@@ -31,7 +32,7 @@ from kidscraw.layouts import (
     split_counts,
     text_capacity,
 )
-from kidscraw.models import clean_text, report_details
+from kidscraw.models import clean_text, report_details, strip_unprintable, unprintable_chars
 from kidscraw.photos import keep as keep_photo
 from kidscraw.storage import Storage, image_size
 
@@ -83,6 +84,8 @@ class BuildResult:
     left_out: int = 0          # 등급 때문에 빼 둔 사진
     missing_media: int = 0
     duplicates: int = 0        # 같은 글이 또 있어 한 번만 실은 것
+    # 어떤 글꼴로도 못 그려서 뺀 글자 {글자: 개수}
+    dropped_chars: Counter = field(default_factory=Counter)
     warnings: list[str] = field(default_factory=list)
 
 
@@ -152,6 +155,8 @@ def plan_book(
         if _is_repeat(row, images, seen_notes):
             result.duplicates += 1
             continue
+        for field_name in ("content", "title"):
+            result.dropped_chars.update(unprintable_chars(row[field_name] or ""))
         entry_pages = _entry_pages(row, images, flip=result.entries % 2 == 1)
         if not entry_pages:
             continue
@@ -422,9 +427,9 @@ def _entry_pages(row: Any, images: list[dict[str, Any]], *, flip: bool = False) 
         "kind": row["kind"],
         "kindLabel": KIND_LABEL.get(row["kind"], row["kind"]),
         "uid": row["uid"],
-        "title": row["title"] or "",
-        "author": row["author"] or "",
-        "byline": byline(row["author"] or ""),
+        "title": strip_unprintable(row["title"] or ""),
+        "author": strip_unprintable(row["author"] or ""),
+        "byline": byline(strip_unprintable(row["author"] or "")),
         "className": row["class_name"] or "",
     }
 
@@ -724,8 +729,9 @@ def _weekday(date: str) -> str:
 
 
 def _entry_label(row: Any) -> str:
-    if row["title"]:
-        return row["title"]
+    title = strip_unprintable(row["title"] or "").strip()
+    if title:
+        return title
     text = clean_text(row["content"] or "")
     first_line = text.split("\n", 1)[0] if text else ""
     return first_line[:40] or KIND_LABEL.get(row["kind"], row["kind"])
