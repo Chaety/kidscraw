@@ -67,8 +67,8 @@ class PageLayout:
 # 판 크기 대비 같은 글자 밀도를 쓰도록 맞춰 두었다. 넉넉하게 잡으면 잘리는
 # 대신 여백이 조금 남을 뿐이라, 일부러 보수적으로 센다.
 
-FULL_PAGE_CHARS_PER_LINE = 70   # 판 전체 폭에 들어가는 글자 수 (띄어쓰기 섞인 한글 기준)
-FULL_PAGE_LINES = 22            # 판 전체 높이에 들어가는 줄 수
+FULL_PAGE_CHARS_PER_LINE = 66   # 판 전체 폭에 들어가는 글자 수 (띄어쓰기 섞인 한글 기준)
+FULL_PAGE_LINES = 21            # 판 전체 높이에 들어가는 줄 수
 TITLE_LINES = 2                 # 제목이 차지하는 줄 수(대략)
 DETAIL_LINES = 2                # 아래 정보 줄(식사·낮잠 등)
 

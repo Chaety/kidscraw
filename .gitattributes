@@ -10,3 +10,7 @@
 *.toml text eol=lf
 *.css text eol=lf
 *.js text eol=lf
+
+# 글꼴은 바이너리 그대로
+*.ttf binary
+*.woff2 binary

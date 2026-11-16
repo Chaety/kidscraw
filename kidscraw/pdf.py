@@ -8,6 +8,7 @@
 from __future__ import annotations
 
 import functools
+import re
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Callable
@@ -22,6 +23,11 @@ Reporter = Callable[[str], None]
 class PdfError(Exception):
     pass
 
+
+# 함께 들어 있는 글꼴 (Pretendard, SIL OFL 1.1). 웹 뷰어와 같은 글꼴로 찍는다.
+BUNDLED_FONTS = Path(__file__).parent / "assets" / "fonts"
+BUNDLED_REGULAR = BUNDLED_FONTS / "Pretendard-Regular.ttf"
+BUNDLED_BOLD = BUNDLED_FONTS / "Pretendard-Bold.ttf"
 
 # 한글이 나오는 폰트를 순서대로 찾는다. (경로, ttc 안의 몇 번째 폰트인지)
 FONT_CANDIDATES: tuple[tuple[str, int | None], ...] = (
@@ -130,10 +136,12 @@ def register_fonts(explicit: str | None = None) -> tuple[str, str]:
     if explicit:
         suffix = Path(explicit).suffix.lower()
         candidates.append((explicit, 0 if suffix == ".ttc" else None))
+    candidates.append((str(BUNDLED_REGULAR), None))
     candidates.extend(FONT_CANDIDATES)
     candidates.extend(_scan_font_dirs())
 
     regular: str | None = None
+    regular_path = ""
     for path, index in candidates:
         if not Path(path).is_file():
             continue
@@ -145,6 +153,7 @@ def register_fonts(explicit: str | None = None) -> tuple[str, str]:
         if not _supports_hangul(FONT_NAME):
             continue
         regular = FONT_NAME
+        regular_path = path
         break
 
     if regular is None:
@@ -156,7 +165,11 @@ def register_fonts(explicit: str | None = None) -> tuple[str, str]:
         )
 
     bold = regular
-    for path, index in BOLD_CANDIDATES:
+    # 본문을 함께 든 Pretendard 로 찍으면 굵은 글씨도 같은 가족으로
+    bold_candidates = list(BOLD_CANDIDATES)
+    if Path(regular_path) == BUNDLED_REGULAR:
+        bold_candidates.insert(0, (str(BUNDLED_BOLD), None))
+    for path, index in bold_candidates:
         if not Path(path).is_file():
             continue
         try:
@@ -250,12 +263,12 @@ def build_pdf(
     )
     open_board = board_in(pad_side, pad_bottom, inner_w, page_h - pad_top - pad_bottom)
 
-    em = spread_board[2] / 64          # book.css 의 .tile.note 글자 크기와 같은 비율
+    em = spread_board[2] / 60          # book.css 의 .tile.note 글자 크기와 같은 비율
     styles = (
         ParagraphStyle("note-title", fontName=bold, fontSize=em * 1.45, leading=em * 1.8,
                        textColor=color["ink"], spaceAfter=em * 0.45),
-        ParagraphStyle("body", fontName=regular, fontSize=em, leading=em * 1.68,
-                       textColor=color["ink"], spaceAfter=0),
+        ParagraphStyle("body", fontName=regular, fontSize=em, leading=em * 1.72,
+                       textColor=color["ink"], spaceAfter=em * 0.6),
         ParagraphStyle("detail", fontName=regular, fontSize=em * 0.85, leading=em * 1.4,
                        textColor=color["soft"], spaceBefore=em * 0.6),
     )
@@ -415,7 +428,7 @@ def _draw_quote(canvas, page: dict, box, em: float, styles) -> None:
     )
     x, y, w, h = box
     inner_x, inner_w = x + w * 0.12, w * 0.76
-    heights = [f.wrapOn(canvas, inner_w, h)[1] + getattr(f, "spaceBefore", 0) for f in story]
+    heights = [f.wrapOn(canvas, inner_w, h)[1] + _space(f, "Before") for f in story]
     total = sum(heights)
     if total > h:          # 혹시 안 들어가면 평소처럼 위에서부터 흘린다
         _flow_into(canvas, story, (x, y, w, h))
@@ -580,12 +593,24 @@ def _note_story(title: str, text: str, details: dict, styles) -> list:
     story = []
     if title:
         story.append(Paragraph(_xml(title), title_style))
-    if text:
-        story.append(Paragraph(_xml(text).replace("\n", "<br/>"), body_style))
+    # 빈 줄로 나뉜 곳마다 문단을 따로 — 문단 사이는 빈 줄 대신 반 줄쯤 (웹 뷰어와 같게)
+    for part in re.split(r"\n\s*\n+", text or ""):
+        part = part.strip("\n")
+        if part.strip():
+            story.append(Paragraph(_xml(part).replace("\n", "<br/>"), body_style))
     if details:
         joined = "   ".join(f"<b>{_xml(k)}</b> {_xml(v)}" for k, v in details.items())
         story.append(Paragraph(joined, detail_style))
     return story
+
+
+def _space(flowable: Any, side: str) -> float:
+    """문단 앞뒤 간격. reportlab 문단은 속성이 아니라 getSpaceAfter() 로 준다."""
+    getter = getattr(flowable, f"getSpace{side}", None)
+    try:
+        return float(getter()) if getter else 0.0
+    except Exception:
+        return 0.0
 
 
 def _flow_into(canvas, story: list, box: tuple[float, float, float, float]) -> list:
@@ -607,13 +632,13 @@ def _flow_into(canvas, story: list, box: tuple[float, float, float, float]) -> l
         if available <= 8:
             break
         flowable = remaining[0]
-        cursor -= getattr(flowable, "spaceBefore", 0) if cursor < y + height else 0
+        cursor -= _space(flowable, "Before") if cursor < y + height else 0
         available = cursor - y
         _, drawn = flowable.wrapOn(canvas, width, available)
         if drawn <= available:
             remaining.pop(0)
             flowable.drawOn(canvas, x, cursor - drawn)
-            cursor -= drawn + getattr(flowable, "spaceAfter", 0)
+            cursor -= drawn + _space(flowable, "After")
             continue
 
         parts = flowable.split(width, available)

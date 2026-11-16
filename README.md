@@ -230,10 +230,11 @@ kidscraw pdf --split month         # 월별
 kidscraw book --split semester     # 책 뷰어도 같은 방식으로
 ```
 
-한글 폰트가 필요합니다. 시스템에서 나눔·Noto·맑은고딕 등을 자동으로 찾고, 없으면 알려줍니다.
+글꼴은 **Pretendard** 를 함께 넣어 두었습니다(SIL OFL 1.1, `kidscraw/assets/fonts/`).
+PC 에 따로 설치하지 않아도, 인터넷이 없어도 웹 뷰어와 PDF 가 같은 글꼴로 나옵니다.
+다른 글꼴로 찍고 싶으면 직접 지정하세요.
 
 ```bash
-sudo apt install fonts-nanum          # 우분투/데비안
 kidscraw pdf --font ~/Downloads/NanumGothic.ttf   # 폰트를 직접 지정
 ```
 
@@ -365,7 +366,7 @@ data/
 
 ```bash
 pip install -e ".[dev,pdf]"
-pytest            # 네트워크 없이 도는 655개 테스트
+pytest            # 네트워크 없이 도는 691개 테스트
 ```
 
 `tests/` 는 가짜 클라이언트로 로그인·페이지네이션·증분 수집·사진 중복 제거·조판·PDF 생성을

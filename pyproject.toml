@@ -26,7 +26,7 @@ kidscraw = "kidscraw.cli:main"
 include = ["kidscraw*"]
 
 [tool.setuptools.package-data]
-kidscraw = ["assets/*"]
+kidscraw = ["assets/*", "assets/fonts/*"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]
