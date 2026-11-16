@@ -87,3 +87,20 @@ def test_book_thumbnails_are_upright(tmp_path: Path, orientation: int):
     made = _make_thumbnails([{"tiles": [{"image": {"rel": "p.jpg"}}]}], media, tmp_path / "book")
     with Image.open(tmp_path / "book" / made["p.jpg"]) as thumb:
         assert _is_upright(ImageOps.exif_transpose(thumb))
+
+
+@pytest.mark.parametrize("orientation", range(1, 9))
+def test_pdf_photos_are_upright_and_small(tmp_path: Path, orientation: int):
+    """PDF 에 넣는 사진은 바로 세우고, 찍힐 크기에 맞게 줄인 JPEG 이다 (원본 통째로 X)."""
+    pytest.importorskip("reportlab")
+    from kidscraw.pdf import PRINT_DPI, _print_ready
+
+    big = _upright_picture().resize((600, 800), Image.Resampling.NEAREST)
+    path = _save(tmp_path, orientation, big)
+    reader = _print_ready(path, 72, 96)          # 1 x 1.33 인치 자리
+    image = reader._image
+    assert image.format == "JPEG"
+    assert max(image.size) <= int(96 / 72 * PRINT_DPI)
+    assert image.size[0] < image.size[1]          # 세로 사진은 세로로
+    im = image.convert("RGB")
+    assert im.getpixel((5, 5))[0] > 160           # 빨강이 왼쪽 위

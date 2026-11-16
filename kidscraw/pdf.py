@@ -273,10 +273,22 @@ def build_pdf(
         canvas.setFillColor(background)
         canvas.rect(0, 0, page_w, page_h, stroke=0, fill=1)
 
+    def board_of(page: dict):
+        return open_board if page["type"] in ("cover", "chapter") else spread_board
+
+    # 사진 줄이기는 여러 장을 한꺼번에 미리 해 둔다 (그리는 동안 다음 사진 준비)
+    prepared = _Prefetch(
+        [
+            (id(tile), tile["image"]["path"], *_place(tile["box"], board_of(page))[2:])
+            for page in plan.pages
+            for tile in page.get("tiles", [])
+        ]
+    )
+
     def draw_tiles(page: dict, board) -> None:
         for tile in page.get("tiles", []):
             _draw_photo(canvas, tile["image"], _place(tile["box"], board),
-                        frame=theme == "linen")
+                        frame=theme == "linen", drawable=prepared.take(id(tile)))
 
     def draw_head(page: dict, label: str | None = None) -> None:
         top = page_h - pad_top
@@ -314,8 +326,15 @@ def build_pdf(
         canvas.drawRightString(page_w - pad_side, pad_bottom, str(result.pages))
 
     pages = plan.pages
+    report(
+        f"  PDF 를 그립니다: {len(pages):,}쪽 · 사진 {result.photos:,}장"
+        + (" (사진이 많아 몇 분 걸립니다)" if result.photos > 300 else "")
+    )
+    step = 50 if len(pages) > 100 else 0
     carry: list = []          # 칸에 다 못 담고 넘어온 글
     for index, page in enumerate(pages):
+        if step and index and index % step == 0:
+            report(f"    {index:,} / {len(pages):,}쪽")
         kind = page["type"]
         if kind == "cover":
             start_page(color["cover"])
@@ -365,6 +384,7 @@ def build_pdf(
         if last_of_entry:
             carry = []
 
+    prepared.pool.shutdown(wait=True)
     canvas.save()
     return result
 
@@ -449,14 +469,58 @@ def _draw_title_block(canvas, box, em, regular, bold, color, *, big, lines, big_
         line_y -= small * 1.7
 
 
-def _draw_photo(canvas, image: dict, box, *, frame: bool = False) -> None:
+class _Prefetch:
+    """사진 준비(_print_ready)를 일꾼 몇 명이 앞질러 해 둔다.
+
+    사진 줄이기는 대부분 JPEG 풀고 다시 묶는 일이라 여러 장을 동시에 하면
+    그만큼 빨라진다. 메모리가 넘치지 않게 앞으로 WINDOW 장까지만 미리 한다.
+    """
+
+    WINDOW = 48
+
+    def __init__(self, jobs: list[tuple[int, Path, float, float]]) -> None:
+        import os
+        from concurrent.futures import ThreadPoolExecutor
+
+        self.jobs = jobs
+        self.order = {key: index for index, (key, *_rest) in enumerate(jobs)}
+        self.futures: dict[int, Any] = {}
+        self.next = 0
+        self.pool = ThreadPoolExecutor(max_workers=max(1, min(4, (os.cpu_count() or 2))))
+
+    def _fill(self, upto: int) -> None:
+        while self.next < len(self.jobs) and self.next <= upto:
+            key, path, width, height = self.jobs[self.next]
+            self.futures[key] = self.pool.submit(_safe_print_ready, path, width, height)
+            self.next += 1
+
+    def take(self, key: int) -> Any:
+        index = self.order.get(key)
+        if index is None:
+            return None
+        self._fill(index + self.WINDOW)
+        future = self.futures.pop(key, None)
+        result = future.result() if future is not None else None
+        if self.next >= len(self.jobs) and not self.futures:
+            self.pool.shutdown(wait=False)
+        return result
+
+
+def _safe_print_ready(path: Path, width: float, height: float) -> Any:
+    try:
+        return _print_ready(path, width, height)
+    except Exception:
+        return None
+
+
+def _draw_photo(canvas, image: dict, box, *, frame: bool = False, drawable: Any = None) -> None:
     """사진 한 장을 자리에 그린다. 자리가 사진 비율대로라 꽉 맞고, 잘리지 않는다."""
     x, y, width, height = box
     if width <= 1 or height <= 1:
         return
-    try:
-        drawable = _upright(image["path"])
-    except Exception:
+    if drawable is None:
+        drawable = _safe_print_ready(image["path"], width, height)
+    if drawable is None:
         return
 
     # 크기 정보가 틀린 사진이 와도 잘리지 않도록 자리 안에 원본 비율로 맞춘다
@@ -562,6 +626,42 @@ def _flow_into(canvas, story: list, box: tuple[float, float, float, float]) -> l
         break
 
     return remaining
+
+
+PRINT_DPI = 250          # 포토북 인쇄에 충분한 해상도
+
+
+def _print_ready(path: Path, width_pt: float, height_pt: float, dpi: int = PRINT_DPI) -> Any:
+    """사진을 **찍힐 크기에 맞게 줄이고 바로 세운 JPEG** 으로 준다.
+
+    원본(폰 사진 4000×3000, 장당 3~5MB)을 그대로 넣으면 PDF 가 수십 GB 가 된다.
+    특히 돌려야 하는 사진은 reportlab 이 압축 없이 픽셀을 통째로 넣어서 장당
+    3초·18MB 가 들었다 (사진 3천 장이면 몇 시간). 인쇄 크기 × 250dpi 로 줄여
+    JPEG 으로 넣으면 장당 0.1초 안팎, 수백 KB 다.
+    """
+    from io import BytesIO
+
+    from PIL import Image, ImageOps
+    from reportlab.lib.utils import ImageReader
+
+    target = (
+        max(64, int(width_pt / 72 * dpi)),
+        max(64, int(height_pt / 72 * dpi)),
+    )
+    with Image.open(path) as img:
+        # JPEG 은 읽을 때부터 줄여 읽을 수 있다 (훨씬 빠르다). 돌리기 전이라 가로세로
+        # 어느 쪽이 될지 모르니 긴 쪽 기준으로 넉넉히.
+        longest = max(target)
+        img.draft("RGB", (longest, longest))
+        upright = ImageOps.exif_transpose(img)
+        if upright.mode not in ("RGB", "L"):
+            upright = upright.convert("RGB")
+        # 자리 안에 들어가는 크기로 (비율 유지). 원본보다 키우지는 않는다.
+        upright.thumbnail(target, Image.Resampling.BICUBIC)
+        buffer = BytesIO()
+        upright.save(buffer, "JPEG", quality=88)
+    buffer.seek(0)
+    return ImageReader(buffer)
 
 
 def _upright(path: Path) -> Any:
